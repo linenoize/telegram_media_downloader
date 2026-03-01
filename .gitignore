@@ -101,3 +101,10 @@ docs/*
 !docs/COMMAND-SYNTAX.md
 !docs/QUICK_START.md
 tmpclaude-*
+config_orig.yaml
+config.yaml
+d
+data.yaml
+nul
+search_index.db-shm
+data.yaml
