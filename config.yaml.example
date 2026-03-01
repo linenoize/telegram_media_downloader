@@ -1,0 +1,84 @@
+# Telegram API credentials (get from https://my.telegram.org)
+api_hash: "your_api_hash_here"
+api_id: 12345678
+# Bot token from @BotFather (optional, enables bot commands)
+bot_token: "your_bot_token_here"
+
+# Channels/groups to download from
+chat:
+- chat_id: example_channel
+  last_read_message_id: 0
+
+# File format filters per media type (use "all" to download everything)
+file_formats:
+  audio:
+  - all
+  document:
+  - all
+  video:
+  - all
+  photo:
+  - all
+
+# Subdirectory structure for downloaded files
+file_path_prefix:
+- chat_title
+- media_datetime
+file_name_prefix_split: ' - '
+
+# Which media types to download
+media_types:
+- audio
+- photo
+- video
+- voice
+- animation
+- document
+
+# Download destination (use / on Linux, \ on Windows)
+save_path: /path/to/downloads
+max_download_task: 5
+
+# Web UI settings
+web_host: 127.0.0.1
+web_port: 8030
+
+# Language: EN, CN, etc.
+language: EN
+
+# Telegram user IDs or @usernames allowed to use bot commands
+allowed_user_ids:
+- '@your_username'
+
+date_format: '%Y_%m'
+enable_download_txt: false
+
+# Download timeout in seconds (0 = no timeout, recommended: 300-600 for large files)
+download_timeout: 600
+
+# Cleanup settings - auto-delete already-downloaded messages from Telegram
+cleanup:
+  enabled: false
+  idle_hours: 3           # Hours of inactivity before cleanup starts
+  delete_skipped_messages: true  # Delete messages that were skipped (already downloaded)
+  delete_bot_status: true        # Delete bot status messages
+
+# Fuzzy search configuration
+search:
+  enabled: false
+  fuzzy_threshold: 65         # Minimum match score (0-100) to include in results
+  max_results: 10             # Maximum results per search
+  index_on_startup: true      # Sync message index when app starts
+  max_history_per_channel: 50000  # Max messages to index per channel
+  search_channels: []         # Limit indexing to these channels (empty = all)
+  exclude_channels: []        # Skip these channels when indexing
+  include_groups: true        # Index group chats
+  include_private: false      # Index private/DM chats
+  db_path: search_index.db   # SQLite database file path
+  sync_batch_delay: 0.5      # Delay between batch fetches (seconds)
+  # Cross-language search translation
+  translate:
+    enabled: false            # Enable query translation (requires langdetect + deep-translator)
+    sample_size: 200          # Number of messages to sample for language detection
+    cache_ttl: 3600           # Translation cache lifetime in seconds
+    extra_languages: []       # Additional language codes to always translate into (e.g. [ru, hi, bn, ta, te, mr, gu, uk, es])
