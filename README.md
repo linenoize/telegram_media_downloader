@@ -2,6 +2,7 @@
 <h1 align="center">Telegram Media Downloader</h1>
 
 <p align="center">
+<a href="https://deepwiki.com/tangyoha/telegram_media_downloader"><img alt="DeepWiki" src="https://img.shields.io/badge/DeepWiki-Documentation-blue"></a>
 <a href="https://github.com/tangyoha/telegram_media_downloader/actions"><img alt="Unittest" src="https://github.com/tangyoha/telegram_media_downloader/workflows/Unittest/badge.svg"></a>
 <a href="https://codecov.io/gh/tangyoha/telegram_media_downloader"><img alt="Coverage Status" src="https://codecov.io/gh/tangyoha/telegram_media_downloader/branch/master/graph/badge.svg"></a>
 <a href="https://github.com/tangyoha/telegram_media_downloader/blob/master/LICENSE"><img alt="License: MIT" src="https://black.readthedocs.io/en/stable/_static/license.svg"></a>
@@ -20,6 +21,22 @@
   <span> & </span>
   <a href="https://t.me/TeegramMediaDownload">Telegram Community</a>
 </h3>
+
+<br />
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="220">
+      <a href="https://www.swiftproxy.net/?ref=tangyoha" target="_blank">
+        <img src="./screenshot/swiftproxy_logo.png" alt="Swiftproxy" width="185" />
+      </a>
+    </td>
+    <td valign="middle">
+      <sub>Sponsored by</sub><br />
+      <a href="https://www.swiftproxy.net/?ref=tangyoha" target="_blank"><strong>Swiftproxy</strong></a> offers 90M+ clean residential IPs across 220+ locations, with rotating and static proxies for cross-region Telegram access and media downloads. Non-expiring residential proxy traffic. Free testing available, with 10% off using code <code>PROXY90</code>.
+    </td>
+  </tr>
+</table>
 
 ## Overview
 > Support two default running
@@ -520,7 +537,7 @@ Help us keep Telegram Media Downloader open and inclusive. Please read and follo
 
 [PayPal](https://paypal.me/tangyoha?country.x=C2&locale.x=zh_XC)
 
-<p>
-<img alt="Code style: black" style="width:30%" src="./screenshot/alipay.JPG">
-<img alt="Code style: black" style="width:30%" src="./screenshot/wechat.JPG">
-</p>
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=tangyoha/telegram_media_downloader&type=Date)](https://star-history.com/#tangyoha/telegram_media_downloader&Date)

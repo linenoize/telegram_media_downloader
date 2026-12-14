@@ -887,6 +887,7 @@ def main():
         proxy=app.proxy,
         workdir=app.session_file_path,
         start_timeout=app.start_timeout,
+        no_updates=True,
     )
     # Set app reference for admin notifications on reconnection
     client.set_app(app)
