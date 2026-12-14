@@ -95,13 +95,15 @@ pip3 install -r requirements.txt
 
 Make sure you have **docker** and **docker-compose** installed
 ```sh
-docker pull tangyoha/telegram_media_downloader:latest
-mkdir -p ~/app && mkdir -p ~/app/log/ && cd ~/app
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/master/docker-compose.yaml -O docker-compose.yaml
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/master/config.yaml -O config.yaml
-wget https://raw.githubusercontent.com/tangyoha/telegram_media_downloader/master/data.yaml -O data.yaml
-# vi config.yaml and docker-compose.yaml
+git clone https://github.com/linenoize/telegram_media_downloader.git
+cd telegram_media_downloader
 vi config.yaml
+
+# Where downloads are stored on this machine (default: ./downloads).
+# In Docker this replaces save_path from config.yaml.
+echo "DOWNLOAD_DIR=/path/to/downloads" > .env
+
+docker-compose build
 
 # The first time you need to start the foreground
 # enter your phone number and code, then exit(ctrl + c)
@@ -111,8 +113,8 @@ docker-compose run --rm telegram_media_downloader
 docker-compose up -d
 
 # Upgrade
-docker pull tangyoha/telegram_media_downloader:latest
-cd ~/app
+git pull
+docker-compose build
 docker-compose down
 docker-compose up -d
 ```

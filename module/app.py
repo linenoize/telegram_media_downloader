@@ -468,6 +468,8 @@ class Application:
         # TODO: judge the storage if enough,and provide more path
         if _config.get("save_path") is not None:
             self.save_path = _config["save_path"]
+        # Set in docker-compose.yaml, where a host path in config.yaml has no meaning
+        self.save_path = os.environ.get("TMD_SAVE_PATH") or self.save_path
 
         self.api_id = _config["api_id"]
         self.api_hash = _config["api_hash"]
@@ -927,7 +929,8 @@ class Application:
             self.app_data["chat"][idx]["ids_to_retry"] = value.ids_to_retry
             idx += 1
 
-        self.config["save_path"] = self.save_path
+        if not os.environ.get("TMD_SAVE_PATH"):
+            self.config["save_path"] = self.save_path
         self.config["file_path_prefix"] = self.file_path_prefix
 
         if self.config.get("ids_to_retry"):

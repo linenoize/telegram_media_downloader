@@ -21,6 +21,26 @@ class AppTestCase(unittest.TestCase):
         if os.path.exists(data_test):
             os.remove(data_test)
 
+    def test_docker_save_path_is_not_written_to_config(self):
+        app = Application("", "")
+        config = {
+            "api_id": 1,
+            "api_hash": "x",
+            "media_types": [],
+            "file_formats": {},
+            "save_path": "D:\\Downloads",
+        }
+        app.config = config
+        with mock.patch.dict(os.environ, {"TMD_SAVE_PATH": "/app/downloads"}):
+            app.assign_config(config)
+            app.update_config(False)
+        self.assertEqual(app.save_path, "/app/downloads")
+        self.assertEqual(app.config["save_path"], "D:\\Downloads")
+
+        with mock.patch.dict(os.environ, {"TMD_SAVE_PATH": ""}):
+            app.assign_config(config)
+        self.assertEqual(app.save_path, "D:\\Downloads")
+
     def test_app(self):
         app = Application("", "")
         self.assertEqual(app.save_path, os.path.join(os.path.abspath("."), "downloads"))
