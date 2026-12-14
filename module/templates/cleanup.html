@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Channel Cleanup - Telegram Media Downloader</title>
+  <!-- Layui served locally, same as index.html -->
+  <link href="/static/layui/css/layui.css" rel="stylesheet">
+  <link href="/static/cleanup/cleanup.css" rel="stylesheet">
+</head>
+
+<body>
+  <div class="cleanup-wrap">
+
+    <!-- ===== Top controls + rebuild status ===== -->
+    <div class="cleanup-topbar">
+      <h2>Channel Cleanup</h2>
+      <button type="button" class="layui-btn layui-btn-sm" id="btn-rebuild">
+        <i class="layui-icon layui-icon-refresh"></i> Rebuild data
+      </button>
+      <div class="cleanup-spacer"></div>
+      <div class="cleanup-status is-idle" id="status-line">
+        <span><span class="status-dot"></span><span id="status-state">loading…</span></span>
+        <span class="stat" id="status-stage"></span>
+        <span class="stat stat-progress" id="status-progress"></span>
+        <span class="stat">channels <b id="status-channels">—</b></span>
+        <span class="stat">overlap pairs <b id="status-pairs">—</b></span>
+        <span class="stat">hashed remaining <b id="status-hashed">—</b></span>
+        <span class="stat">last run <b id="status-lastrun">—</b></span>
+        <span class="stat stat-error" id="status-error" style="display:none;">error <b id="status-error-text"></b></span>
+      </div>
+    </div>
+
+    <!-- ===== Tabs ===== -->
+    <div class="layui-tab layui-tab-brief" lay-filter="cleanup_tabs">
+      <ul class="layui-tab-title">
+        <li class="layui-this" data-tab="search">Search</li>
+        <li data-tab="overlap">Duplicate channels</li>
+        <li data-tab="subsets" class="tab-recommended">Subsets &middot; safe to leave</li>
+        <li data-tab="inactive">Inactive</li>
+        <li data-tab="storage">Storage</li>
+        <li data-tab="unread">Unread</li>
+        <li data-tab="dead">Dead / Expired</li>
+      </ul>
+
+      <div class="layui-tab-content">
+
+        <!-- 1. Search -->
+        <div class="layui-tab-item layui-show">
+          <div class="cleanup-search-bar">
+            <input type="text" id="search-input" placeholder="Search indexed messages…"
+              class="layui-input" autocomplete="off">
+            <button type="button" class="layui-btn" id="search-btn">
+              <i class="layui-icon layui-icon-search"></i> Search
+            </button>
+          </div>
+          <table class="layui-hide" id="tbl-search" lay-filter="tbl-search"></table>
+          <div class="cleanup-empty" id="search-placeholder">Type a query and press Search.</div>
+        </div>
+
+        <!-- 2. Duplicate channels (overlap) -->
+        <div class="layui-tab-item">
+          <div class="cleanup-recommended-banner">
+            <i class="layui-icon layui-icon-tips"></i>
+            Channels grouped under a <b>keeper</b> you can keep. Every channel listed beneath a keeper is
+            largely contained in it (directly or via a nested channel), so you can leave the inner ones and
+            still get their content from the keeper. The bar shows how much of the keeper each channel mirrors.
+          </div>
+          <div class="cleanup-tab-toolbar">
+            <label class="hint">Containment threshold
+              <input type="number" id="groups-threshold" min="40" max="100" step="5" value="80"
+                class="layui-input layui-input-inline" style="width:70px;display:inline-block;"> %</label>
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" data-reload="overlap">
+              <i class="layui-icon layui-icon-refresh-3"></i> Apply / Reload
+            </button>
+            <button type="button" class="layui-btn layui-btn-sm" id="groups-expand-all">Expand all</button>
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="groups-collapse-all">Collapse all</button>
+            <span class="cleanup-spacer" style="flex:1 1 auto;"></span>
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="groups-toggle-pairs">
+              Show raw pairs
+            </button>
+          </div>
+          <div id="overlap-groups" class="overlap-groups"></div>
+          <div id="overlap-pairs-wrap" style="display:none;">
+            <span class="hint">Every channel pair that shares content. A-in-B = how much of A is also in B.</span>
+            <table class="layui-hide" id="tbl-overlap" lay-filter="tbl-overlap"></table>
+          </div>
+        </div>
+
+        <!-- 3. Subsets (recommended) -->
+        <div class="layui-tab-item">
+          <div class="cleanup-recommended-banner">
+            <i class="layui-icon layui-icon-tips"></i>
+            Recommended: each <b>Subset</b> channel below is largely contained in a larger <b>Superset</b>.
+            Leaving the subset is usually safe — its content already exists elsewhere. The subset is pre-ticked.
+          </div>
+          <div class="cleanup-tab-toolbar">
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" data-reload="subsets">
+              <i class="layui-icon layui-icon-refresh-3"></i> Reload
+            </button>
+            <button type="button" class="layui-btn layui-btn-sm" id="subsets-select-all">Select all subsets</button>
+          </div>
+          <table class="layui-hide" id="tbl-subsets" lay-filter="tbl-subsets"></table>
+        </div>
+
+        <!-- 4. Inactive -->
+        <div class="layui-tab-item">
+          <div class="cleanup-tab-toolbar">
+            <label class="hint">Inactive for at least
+              <input type="number" id="inactive-months" value="6" min="1" max="60"
+                class="layui-input layui-input-inline" style="width:70px;display:inline-block;"> months</label>
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" data-reload="inactive">
+              <i class="layui-icon layui-icon-refresh-3"></i> Reload
+            </button>
+          </div>
+          <table class="layui-hide" id="tbl-inactive" lay-filter="tbl-inactive"></table>
+        </div>
+
+        <!-- 5. Storage -->
+        <div class="layui-tab-item">
+          <div class="cleanup-tab-toolbar">
+            <span class="hint">Channels by indexed message count (largest first).</span>
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" data-reload="storage">
+              <i class="layui-icon layui-icon-refresh-3"></i> Reload
+            </button>
+          </div>
+          <table class="layui-hide" id="tbl-storage" lay-filter="tbl-storage"></table>
+        </div>
+
+        <!-- 6. Unread -->
+        <div class="layui-tab-item">
+          <div class="cleanup-tab-toolbar">
+            <span class="hint">Channels with unread messages.</span>
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" data-reload="unread">
+              <i class="layui-icon layui-icon-refresh-3"></i> Reload
+            </button>
+          </div>
+          <table class="layui-hide" id="tbl-unread" lay-filter="tbl-unread"></table>
+        </div>
+
+        <!-- 7. Dead / Expired -->
+        <div class="layui-tab-item">
+          <div class="cleanup-dead-banner">
+            <i class="layui-icon layui-icon-close-fill"></i>
+            These channels look dead or expired (deleted, banned, or no longer reachable).
+            Good candidates to <b>prune from the index</b> and <b>leave</b>.
+          </div>
+          <div class="cleanup-tab-toolbar">
+            <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" data-reload="dead">
+              <i class="layui-icon layui-icon-refresh-3"></i> Reload
+            </button>
+          </div>
+          <table class="layui-hide" id="tbl-dead" lay-filter="tbl-dead"></table>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== Persistent action bar ===== -->
+  <div class="cleanup-actionbar no-selection" id="actionbar">
+    <span class="sel-count">Selected in <b id="sel-tab">—</b>: <b id="sel-count">0</b></span>
+    <button type="button" class="layui-btn layui-btn-danger layui-btn-sm needs-selection" id="act-leave">
+      <i class="layui-icon layui-icon-logout"></i> Leave selected
+    </button>
+    <button type="button" class="layui-btn layui-btn-sm needs-selection" id="act-archive">
+      <i class="layui-icon layui-icon-template-1"></i> Archive
+    </button>
+    <button type="button" class="layui-btn layui-btn-sm needs-selection" id="act-mute">
+      <i class="layui-icon layui-icon-mute"></i> Mute
+    </button>
+    <button type="button" class="layui-btn layui-btn-warm layui-btn-sm needs-selection" id="act-prune"
+      title="Removes local search/index data for the selected channels only. Does NOT leave the channel.">
+      <i class="layui-icon layui-icon-delete"></i> Prune from index
+    </button>
+    <button type="button" class="layui-btn layui-btn-danger layui-btn-sm needs-selection" id="act-leaveprune"
+      title="Leave on Telegram AND remove from the local index. Best for dead/expired channels.">
+      <i class="layui-icon layui-icon-logout"></i> Leave + Prune
+    </button>
+    <div class="actionbar-spacer"></div>
+    <button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="act-clear">Clear selection</button>
+  </div>
+
+  <script src="/static/layui/layui.js"></script>
+  <script src="/static/cleanup/cleanup.js"></script>
+</body>
+
+</html>

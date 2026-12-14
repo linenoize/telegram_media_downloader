@@ -889,7 +889,8 @@ class Application:
         # TODO: fix this not exist chat
         if not self.app_data.get("chat") and self.config.get("chat"):
             self.app_data["chat"] = [
-                {"chat_id": i} for i in range(0, len(self.config["chat"]))
+                {"chat_id": item.get("chat_id", idx)}
+                for idx, item in enumerate(self.config["chat"])
             ]
         idx = 0
         # pylint: disable = R1733

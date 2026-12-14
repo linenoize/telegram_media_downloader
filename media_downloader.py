@@ -673,6 +673,37 @@ def _check_config() -> bool:
     return True
 
 
+# Connection retry for transient network errors (e.g. after indexer or flaky network)
+_CONN_RETRY_ATTEMPTS = 5
+_CONN_RETRY_BASE_DELAY = 10
+_CONN_RETRY_MAX_DELAY = 120
+
+
+async def _retry_on_connection_error(coro_factory, description="operation"):
+    """Run coroutine from factory with exponential backoff on connection/timeout errors."""
+    last_error = None
+    for attempt in range(_CONN_RETRY_ATTEMPTS):
+        try:
+            return await coro_factory()
+        except (OSError, ConnectionError, asyncio.TimeoutError) as e:
+            last_error = e
+            if attempt < _CONN_RETRY_ATTEMPTS - 1:
+                delay = min(
+                    _CONN_RETRY_BASE_DELAY * (2 ** attempt),
+                    _CONN_RETRY_MAX_DELAY,
+                )
+                logger.warning(
+                    f"{description}: connection error (attempt {attempt + 1}/{_CONN_RETRY_ATTEMPTS}): {e}. "
+                    f"Retrying in {delay}s..."
+                )
+                await asyncio.sleep(delay)
+            else:
+                logger.error(
+                    f"{description}: failed after {_CONN_RETRY_ATTEMPTS} attempts: {e}"
+                )
+    raise last_error
+
+
 async def worker(client: pyrogram.client.Client):
     """Work for download task"""
     while app.is_running:
@@ -720,7 +751,10 @@ async def download_chat_task(
         batch_size = 200
         total_batches = (total + batch_size - 1) // batch_size
         try:
-            entity = await client.get_chat(node.chat_id)
+            entity = await _retry_on_connection_error(
+                lambda: client.get_chat(node.chat_id),
+                description=f"get_chat({node.chat_id})",
+            )
             chat_title = getattr(entity, "title", None) or str(node.chat_id)
         except Exception:
             chat_title = str(node.chat_id)
@@ -744,8 +778,11 @@ async def download_chat_task(
         for batch_num, i in enumerate(range(0, total, batch_size), 1):
             batch_ids = retry_ids[i : i + batch_size]
             try:
-                skipped_messages: list = await client.get_messages(  # type: ignore
-                    chat_id=node.chat_id, message_ids=batch_ids
+                skipped_messages = await _retry_on_connection_error(
+                    lambda bid=batch_ids: client.get_messages(
+                        chat_id=node.chat_id, message_ids=bid
+                    ),
+                    description=f"Retry batch {batch_num}/{total_batches}",
                 )
                 for message in skipped_messages:
                     await add_download_task(message, node)
@@ -760,8 +797,11 @@ async def download_chat_task(
                 )
                 await asyncio.sleep(e.value)
                 try:
-                    skipped_messages = await client.get_messages(  # type: ignore
-                        chat_id=node.chat_id, message_ids=batch_ids
+                    skipped_messages = await _retry_on_connection_error(
+                        lambda: client.get_messages(
+                            chat_id=node.chat_id, message_ids=batch_ids
+                        ),
+                        description=f"Retry batch {batch_num} after FloodWait",
                     )
                     for message in skipped_messages:
                         await add_download_task(message, node)
@@ -843,8 +883,13 @@ async def download_all_chat(client: pyrogram.Client):
             value.need_check = True
 
 
+# Persist progress so resume works after crash/kill (every 5 min)
+_CONFIG_SAVE_INTERVAL = 300
+
+
 async def run_until_all_task_finish():
     """Normal download"""
+    last_save = time.monotonic()
     while True:
         finish: bool = True
         for _, value in app.chat_download_config.items():
@@ -853,6 +898,15 @@ async def run_until_all_task_finish():
 
         if (not app.bot_token and not app.search_enabled and finish) or app.restart_program:
             break
+
+        # Periodic state save so ids_to_retry and last_read progress survive crash/kill
+        now = time.monotonic()
+        if now - last_save >= _CONFIG_SAVE_INTERVAL:
+            try:
+                app.update_config()
+                last_save = now
+            except Exception as e:
+                logger.warning("Periodic config save failed: {}", e)
 
         await asyncio.sleep(1)
 
@@ -868,6 +922,11 @@ async def start_server(client: pyrogram.Client):
     Start the server using the provided client.
     """
     await client.start()
+    # Capture the loop the client's session is actually bound to so the web
+    # thread can schedule client coroutines (leave/archive/mute/audit) onto the
+    # exact same loop. Reading app.loop is not enough: this is the authoritative
+    # running loop, which avoids "attached to a different loop" errors.
+    app._client_loop = asyncio.get_running_loop()
 
 
 async def stop_server(client: pyrogram.Client):
@@ -893,6 +952,9 @@ def main():
     )
     # Set app reference for admin notifications on reconnection
     client.set_app(app)
+    # Expose the user client to the web layer (cleanup dashboard schedules
+    # leave/archive/mute coroutines onto app.loop via run_coroutine_threadsafe).
+    app._user_client = client
     try:
         app.pre_run()
         init_web(app)

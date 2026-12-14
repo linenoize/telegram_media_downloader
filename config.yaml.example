@@ -82,3 +82,16 @@ search:
     sample_size: 200          # Number of messages to sample for language detection
     cache_ttl: 3600           # Translation cache lifetime in seconds
     extra_languages: []       # Additional language codes to always translate into (e.g. [ru, hi, bn, ta, te, mr, gu, uk, es])
+
+# Channel-cleanup dashboard: content-overlap dedup + channel auditing.
+# Powers /cleanup in the web UI. Reads the same search index above.
+dedup:
+  enabled: true
+  min_text_length: 12        # Ignore messages shorter than this when hashing (noise)
+  strip_urls: true           # Drop URLs before hashing (bot reposts vary only by link)
+  near_duplicate: true       # Also compute SimHash near-duplicate overlap (slower)
+  near_hamming: 3            # Max SimHash bit-distance to count as a near-duplicate
+  min_shared: 5              # Min shared messages for a channel pair to be reported
+  subset_overlap: 0.80       # Directional containment to flag a "leavable subset"
+  inactive_months: 6         # Channels with no posts in N months are "inactive"
+  auto_rebuild_hours: 0      # Auto-recompute overlap every N hours (0 = manual only)

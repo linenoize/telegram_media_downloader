@@ -108,3 +108,14 @@ data.yaml
 nul
 search_index.db-shm
 data.yaml
+# Topia — local session state (do not commit)
+/.topia/*
+!/.topia/org/
+!/.topia/org/**
+!/.topia/salesforce/
+/.topia/salesforce/*
+!/.topia/salesforce/orgs.json
+!/.topia/salesforce/plans/
+!/.topia/salesforce/plans/**
+.remember/
+.mcp.json
