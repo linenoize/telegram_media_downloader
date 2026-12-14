@@ -54,7 +54,6 @@ docker-compose.yaml
 config.yaml.example
 dev-requirements.txt
 gen_filter_cache.py
-media_downloader-no-delete.py
 media_downloader.spec
 setup.py
 mypy.ini

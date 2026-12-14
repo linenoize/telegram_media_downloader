@@ -82,7 +82,9 @@ def main():
     py = app_python()
     print(f"Starting media downloader using {py}")
     print("(complete any Telegram login prompt here in this console)")
-    proc = subprocess.Popen([py, "media_downloader.py"], cwd=PROJECT_ROOT)
+    # This script opens the page, so the app must not open a second tab
+    env = {**os.environ, "TMD_OPEN_BROWSER": "0"}
+    proc = subprocess.Popen([py, "media_downloader.py"], cwd=PROJECT_ROOT, env=env)
 
     try:
         print(f"Waiting for the web server on {browser_host}:{port} ...")

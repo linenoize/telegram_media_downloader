@@ -1,4 +1,4 @@
-FROM python:3.15-alpine AS build
+FROM python:3.15.3-alpine3.25 AS build
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN apk add --no-cache rclone
 
 
-FROM python:3.15-alpine AS runtime
+FROM python:3.15.3-alpine3.25 AS runtime
 
 WORKDIR /app
 

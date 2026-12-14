@@ -119,3 +119,7 @@ data.yaml
 !/.topia/salesforce/plans/**
 .remember/
 .mcp.json
+
+# Login sessions, and config backups with credentials
+/sessions/
+*.yaml.tmp
