@@ -5,9 +5,14 @@ import ipaddress
 import logging
 import os
 import secrets
+import socket
+import sys
 import threading
+import time
+import webbrowser
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, render_template, request
 from flask_login import LoginManager, UserMixin, login_required, login_user
@@ -80,6 +85,10 @@ def _is_loopback(host: Optional[str]) -> bool:
 
 def _get_bind_host(app: Application) -> str:
     """Host to listen on: without a login password, only this machine"""
+    # Set in docker-compose.yaml: inside a container 127.0.0.1 is out of reach, and
+    # the port is published to this machine only
+    if os.environ.get("TMD_WEB_HOST"):
+        return os.environ["TMD_WEB_HOST"]
     if app.web_login_secret or _is_loopback(app.web_host):
         return app.web_host
     logger.warning(
@@ -96,6 +105,41 @@ def run_web_server(app: Application, host: str):
     """
 
     get_flask_app().run(host, app.web_port, debug=app.debug_web, use_reloader=False)
+
+
+def get_web_url(app: Application) -> str:
+    """Address of the web page for a browser on this machine"""
+    host = _get_bind_host(app)
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{app.web_port}/"
+
+
+def open_browser(app: Application, timeout: float = 30):
+    """Open the web page once the server answers"""
+    if not app.open_browser or os.environ.get("TMD_OPEN_BROWSER") == "0":
+        return
+    if os.name == "posix" and sys.platform != "darwin":
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return
+    url = get_web_url(app)
+    address = (urlsplit(url).hostname, app.web_port)
+
+    def wait_and_open():
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(address, timeout=1).close()
+            except OSError:
+                time.sleep(0.2)
+                continue
+            webbrowser.open(url)
+            return
+        logger.warning(f"The web page did not come up, try {url}")
+
+    threading.Thread(target=wait_and_open, daemon=True).start()
 
 
 # pylint: disable = W0603
@@ -321,10 +365,10 @@ _cleanup_status: dict = {
     "last_error": None,
     "hashed_remaining": 0,
     "stage": "",
-    "phase": "",          # "hashing" | "overlap" | "audit"
-    "hashed_done": 0,      # live counter during the hashing phase
-    "hashed_total": 0,     # denominator for the hashing phase
-    "started_at": "",      # ISO timestamp the current/last rebuild began
+    "phase": "",  # "hashing" | "overlap" | "audit"
+    "hashed_done": 0,  # live counter during the hashing phase
+    "hashed_total": 0,  # denominator for the hashing phase
+    "started_at": "",  # ISO timestamp the current/last rebuild began
 }
 
 
@@ -359,8 +403,10 @@ def _run_on_loop(make_coro, timeout=60):
         raise RuntimeError("event loop is closed")
 
     if callable(make_coro):
+
         async def _runner():
             return await make_coro()
+
         coro = _runner()
     else:
         coro = make_coro
@@ -450,9 +496,11 @@ def cleanup_status():
         channels = 0
         # During the hashing phase, derive "remaining" from the live counters so
         # we don't run a full NOT-EXISTS scan every poll while the worker is busy.
-        if (_cleanup_status.get("running")
-                and _cleanup_status.get("phase") == "hashing"
-                and _cleanup_status.get("hashed_total")):
+        if (
+            _cleanup_status.get("running")
+            and _cleanup_status.get("phase") == "hashing"
+            and _cleanup_status.get("hashed_total")
+        ):
             hashed_remaining = max(
                 0,
                 _cleanup_status["hashed_total"] - _cleanup_status.get("hashed_done", 0),
@@ -760,9 +808,7 @@ def _rebuild_worker(do_dedup: bool, do_audit: bool):
             _cleanup_status["hashed_total"] = 0
             from search import dedup
 
-            dedup.run_dedup(
-                db.db_path, cfg, progress=_on_progress, on_phase=_on_phase
-            )
+            dedup.run_dedup(db.db_path, cfg, progress=_on_progress, on_phase=_on_phase)
 
         if do_audit and client is not None and db is not None:
             _cleanup_status["phase"] = "audit"
@@ -878,9 +924,7 @@ def cleanup_archive():
         if callable(batch) and ids:
             try:
                 _run_on_loop(lambda: batch(ids), timeout=60)
-                results = [
-                    {"chat_id": r, "ok": True, "error": None} for r in raw_ids
-                ]
+                results = [{"chat_id": r, "ok": True, "error": None} for r in raw_ids]
                 return jsonify({"results": results})
             except Exception as exc:  # noqa: BLE001
                 # Fall through to per-chat best-effort below.
@@ -893,9 +937,7 @@ def cleanup_archive():
             cid = _coerce_chat_id(raw)
             single = getattr(client, batch_method, None)
             if not callable(single):
-                results.append(
-                    {"chat_id": raw, "ok": False, "error": "unsupported"}
-                )
+                results.append({"chat_id": raw, "ok": False, "error": "unsupported"})
                 continue
             try:
                 _run_on_loop(lambda c=cid, fn=single: fn(c), timeout=30)
@@ -956,9 +998,7 @@ def cleanup_mute():
                 _run_on_loop(lambda c=cid: _mute_chat(client, c, muted), timeout=30)
                 results.append({"chat_id": raw, "ok": True, "error": None})
             except NotImplementedError:
-                results.append(
-                    {"chat_id": raw, "ok": False, "error": "unsupported"}
-                )
+                results.append({"chat_id": raw, "ok": False, "error": "unsupported"})
             except Exception as exc:  # noqa: BLE001
                 results.append({"chat_id": raw, "ok": False, "error": str(exc)})
         return jsonify({"results": results})
@@ -1032,16 +1072,24 @@ def cleanup_leave_prune():
             try:
                 deleted = db.delete_channel(int(cid))
             except (ValueError, TypeError):
-                results.append({
-                    "chat_id": raw, "ok": False, "left": left,
-                    "error": "prune failed: non-numeric channel id",
-                })
+                results.append(
+                    {
+                        "chat_id": raw,
+                        "ok": False,
+                        "left": left,
+                        "error": "prune failed: non-numeric channel id",
+                    }
+                )
                 continue
             except Exception as exc:  # noqa: BLE001
-                results.append({
-                    "chat_id": raw, "ok": False, "left": left,
-                    "error": "prune failed: %s" % exc,
-                })
+                results.append(
+                    {
+                        "chat_id": raw,
+                        "ok": False,
+                        "left": left,
+                        "error": "prune failed: %s" % exc,
+                    }
+                )
                 continue
 
             if left:
@@ -1050,10 +1098,16 @@ def cleanup_leave_prune():
                 note = "pruned (leave failed: %s)" % leave_error
             else:
                 note = "pruned"
-            results.append({
-                "chat_id": raw, "ok": True, "left": left,
-                "deleted": deleted, "note": note, "error": None,
-            })
+            results.append(
+                {
+                    "chat_id": raw,
+                    "ok": True,
+                    "left": left,
+                    "deleted": deleted,
+                    "note": note,
+                    "error": None,
+                }
+            )
         return jsonify({"results": results})
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500

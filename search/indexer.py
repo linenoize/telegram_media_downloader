@@ -2,15 +2,41 @@
 
 import asyncio
 import logging
+import re
 from typing import List, Optional
 
 import pyrogram
-from pyrogram.enums import ChatType
+from pyrogram.enums import ChatType, MessageEntityType
 from pyrogram.errors import FloodWait, ChannelPrivate, ChatAdminRequired
 
 from search.database import SearchDatabase, IndexedMessage
 
 logger = logging.getLogger("search.indexer")
+
+
+_URL = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+_TELEGRAM_LINK = re.compile(
+    r"https?://(?:www\.)?(?:t\.me|telegram\.(?:me|dog|org))(?:/|$)", re.IGNORECASE
+)
+# Longest rate limit to sit out; after a longer one the next sync continues
+_MAX_FLOOD_WAIT = 900
+_sync_lock = asyncio.Lock()
+
+
+def extract_links(message: pyrogram.types.Message) -> List[str]:
+    """Links in a message, including those behind words and buttons.
+
+    Links to Telegram itself are left out.
+    """
+    links = _URL.findall(message.text or message.caption or "")
+    for entity in message.entities or message.caption_entities or []:
+        if entity.type == MessageEntityType.TEXT_LINK and entity.url:
+            links.append(entity.url)
+    for row in getattr(message.reply_markup, "inline_keyboard", None) or []:
+        links.extend(button.url for button in row if getattr(button, "url", None))
+    return [
+        link for link in dict.fromkeys(links) if not _TELEGRAM_LINK.match(link)
+    ]
 
 
 def extract_message_data(
@@ -55,7 +81,8 @@ def extract_message_data(
         if message.animation.file_name:
             filename = message.animation.file_name
 
-    if not text and not filename:
+    links = extract_links(message)
+    if not text and not filename and not links:
         return None
 
     combined_text = text
@@ -83,7 +110,19 @@ def extract_message_data(
         media_type=media_type,
         date=msg_date,
         sender_name=sender_name,
+        links=links,
     )
+
+
+def is_indexed_chat(chat_type: ChatType, search_config: dict) -> bool:
+    """Whether the configuration includes this kind of chat"""
+    if chat_type == ChatType.CHANNEL:
+        return True
+    if chat_type in (ChatType.SUPERGROUP, ChatType.GROUP, ChatType.FORUM):
+        return search_config.get("include_groups", True)
+    if chat_type == ChatType.PRIVATE:
+        return search_config.get("include_private", False)
+    return False
 
 
 async def get_channels_to_index(
@@ -97,15 +136,15 @@ async def get_channels_to_index(
     channels = []
     search_channels = search_config.get("search_channels", [])
     exclude_channels = search_config.get("exclude_channels", [])
-    include_groups = search_config.get("include_groups", True)
-    include_private = search_config.get("include_private", False)
 
     if search_channels:
         for ch in search_channels:
             try:
                 entity = await client.get_chat(ch)
                 ch_type = "channel"
-                if entity.type in (ChatType.SUPERGROUP, ChatType.GROUP):
+                if entity.type in (
+                    ChatType.SUPERGROUP, ChatType.GROUP, ChatType.FORUM
+                ):
                     ch_type = "group"
                 elif entity.type == ChatType.PRIVATE:
                     ch_type = "private"
@@ -120,19 +159,11 @@ async def get_channels_to_index(
     else:
         async for dialog in client.get_dialogs():
             entity = dialog.chat
-            ch_type = None
-
-            if entity.type == ChatType.CHANNEL:
-                ch_type = "channel"
-            elif entity.type in (ChatType.SUPERGROUP, ChatType.GROUP):
-                if include_groups:
-                    ch_type = "group"
-            elif entity.type == ChatType.PRIVATE:
-                if include_private:
-                    ch_type = "private"
-
-            if ch_type is None:
+            if not is_indexed_chat(entity.type, search_config):
                 continue
+            ch_type = {
+                ChatType.CHANNEL: "channel", ChatType.PRIVATE: "private"
+            }.get(entity.type, "group")
 
             ch_id = entity.id
             ch_title = entity.title or entity.first_name or str(ch_id)
@@ -154,92 +185,133 @@ async def sync_channel_history(
     max_messages: int = 50000,
     batch_delay: float = 0.5,
 ) -> int:
-    """Sync message history for a single channel into the database.
+    """Read the messages of a channel that are not in the database yet.
 
-    Does incremental sync — starts from newest, stops at last_synced_message_id.
-    Returns the number of new messages indexed.
+    Progress is saved with every batch, so an interrupted sync continues where it
+    stopped. Reads at most max_messages per call and channel; what is older than that
+    is left out. Returns the number of messages indexed.
     """
-    last_synced_id = db.get_sync_state(channel_id)
     indexed_count = 0
+    remaining = max_messages
+    waits = 0
+
+    while True:
+        try:
+            newest_id = 0
+            async for message in client.get_chat_history(channel_id, limit=1):
+                newest_id = message.id
+            db.start_sync(channel_id, channel_title, newest_id)
+
+            for gap_low, gap_high in db.get_sync_gaps(channel_id):
+                if remaining > 0:
+                    read, indexed = 0, 0
+                    async for read, indexed in _read_gap(
+                        client, db, channel_id, channel_title,
+                        gap_low, gap_high, remaining, batch_delay,
+                    ):
+                        indexed_count += indexed
+                        remaining -= read
+                # Read to the end, or down to the configured limit
+                db.shrink_sync_gap(channel_id, gap_low, gap_low)
+
+            logger.info(
+                "Synced %d messages from '%s'", indexed_count, channel_title
+            )
+            return indexed_count
+
+        except ChannelPrivate:
+            logger.warning(
+                "Cannot access private channel '%s' (ID: %d) — skipping",
+                channel_title, channel_id,
+            )
+            return indexed_count
+        except ChatAdminRequired:
+            logger.warning(
+                "Admin rights required for '%s' (ID: %d) — skipping",
+                channel_title, channel_id,
+            )
+            return indexed_count
+        except FloodWait as e:
+            waits += 1
+            if e.value > _MAX_FLOOD_WAIT or waits > 5:
+                logger.warning(
+                    "Rate limited on '%s' for %d seconds. "
+                    "The next sync continues from here.", channel_title, e.value,
+                )
+                return indexed_count
+            logger.info(
+                "Rate limited on '%s', waiting %d seconds", channel_title, e.value
+            )
+            await asyncio.sleep(e.value)
+        except Exception as e:
+            logger.error(
+                "Error syncing '%s', the next sync continues from here: %s",
+                channel_title, e, exc_info=True,
+            )
+            return indexed_count
+
+
+async def _read_gap(
+    client, db, channel_id, channel_title, gap_low, gap_high, limit, batch_delay
+):
+    """Index the messages between two ids, newest first.
+
+    Yields (messages read, messages indexed) after each saved batch.
+    """
     batch: List[IndexedMessage] = []
-    batch_size = 200
-    latest_msg_id = last_synced_id
+    read = 0
+    last_id = gap_high
 
-    try:
-        async for message in client.get_chat_history(channel_id, limit=max_messages):
-            if message.id <= last_synced_id:
-                break
+    def save():
+        if batch:
+            db.insert_messages_batch(batch)
+        db.shrink_sync_gap(channel_id, gap_low, max(last_id, gap_low + 2))
+        return read, len(batch)
 
-            if message.empty:
-                continue
-
+    async for message in client.get_chat_history(
+        channel_id, limit=limit, max_id=gap_high - 1, min_id=gap_low + 1
+    ):
+        if message.id <= gap_low:
+            break
+        read += 1
+        last_id = message.id
+        if not message.empty:
             data = extract_message_data(message, channel_id, channel_title)
             if data:
                 batch.append(data)
-
-            if message.id > latest_msg_id:
-                latest_msg_id = message.id
-
-            if len(batch) >= batch_size:
-                db.insert_messages_batch(batch)
-                indexed_count += len(batch)
-                batch = []
-                logger.debug(
-                    "Indexed %d messages from %s...", indexed_count, channel_title
-                )
-                if batch_delay > 0:
-                    await asyncio.sleep(batch_delay)
-
-        if batch:
-            db.insert_messages_batch(batch)
-            indexed_count += len(batch)
-
-        if latest_msg_id > last_synced_id:
-            db.update_sync_state(
-                channel_id, channel_title, latest_msg_id, db.get_total_indexed()
-            )
-
-        logger.info("Synced %d new messages from '%s'", indexed_count, channel_title)
-
-    except ChannelPrivate:
-        logger.warning(
-            "Cannot access private channel '%s' (ID: %d) — skipping",
-            channel_title, channel_id,
-        )
-    except ChatAdminRequired:
-        logger.warning(
-            "Admin rights required for '%s' (ID: %d) — skipping",
-            channel_title, channel_id,
-        )
-    except FloodWait as e:
-        logger.warning(
-            "Rate limited during sync of '%s'. Must wait %d seconds. "
-            "Saving progress and continuing later.",
-            channel_title, e.value,
-        )
-        if batch:
-            db.insert_messages_batch(batch)
-            indexed_count += len(batch)
-        if latest_msg_id > last_synced_id:
-            db.update_sync_state(
-                channel_id, channel_title, latest_msg_id, db.get_total_indexed()
-            )
-        await asyncio.sleep(min(e.value, 60))
-    except Exception as e:
-        logger.error("Error syncing '%s': %s", channel_title, e, exc_info=True)
-
-    return indexed_count
+        if read >= 200:
+            yield save()
+            batch, read = [], 0
+            if batch_delay > 0:
+                await asyncio.sleep(batch_delay)
+    if read:
+        yield save()
 
 
 async def run_full_sync(
     client: pyrogram.Client,
     db: SearchDatabase,
     search_config: dict,
-):
+    reread: bool = False,
+) -> bool:
     """Run a full sync across all configured channels.
 
-    Called on startup if search.index_on_startup is true.
+    Called on startup if search.index_on_startup is true. With reread, known channels
+    are read again from the start, which fills holes left by older versions.
+    Returns False if a sync is already running.
     """
+    if _sync_lock.locked():
+        return False
+    async with _sync_lock:
+        if reread:
+            db.request_full_sync()
+        await _sync_all_channels(client, db, search_config)
+    return True
+
+
+async def _sync_all_channels(
+    client: pyrogram.Client, db: SearchDatabase, search_config: dict
+):
     channels = await get_channels_to_index(client, search_config)
 
     total_indexed = 0

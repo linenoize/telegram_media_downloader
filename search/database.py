@@ -4,8 +4,9 @@ import sqlite3
 import logging
 import threading
 import time
-from typing import List, Optional
-from dataclasses import dataclass
+from typing import Iterable, List, Optional, Tuple
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("search.database")
 
@@ -21,6 +22,22 @@ class IndexedMessage:
     media_type: str
     date: str
     sender_name: str
+    links: List[str] = field(default_factory=list)
+
+
+def _link_host(url: str) -> str:
+    """Host of a URL in lower case, without www."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _fts_prefix_query(tokens: Iterable[str]) -> str:
+    """Match any of the words, as prefixes. Quotes are doubled so they stay literal."""
+    quoted = (t.replace('"', '""') for t in tokens if t)
+    return " OR ".join(f'"{t}"*' for t in quoted)
 
 
 class SearchDatabase:
@@ -98,6 +115,32 @@ class SearchDatabase:
                 last_sync_time TEXT NOT NULL DEFAULT ''
             )
         """)
+
+        # Id ranges (gap_low, gap_high) that still have to be read. A sync opens a gap
+        # up to the newest message and shrinks it from the top, so it can stop at any
+        # point and continue later.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS sync_gaps (
+                channel_id INTEGER NOT NULL,
+                gap_low INTEGER NOT NULL,
+                gap_high INTEGER NOT NULL,
+                PRIMARY KEY (channel_id, gap_low)
+            )
+        """)
+
+        # Every link of a message, including links hidden behind words and buttons
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS message_links (
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                url TEXT NOT NULL,
+                host TEXT NOT NULL,
+                PRIMARY KEY (channel_id, message_id, url)
+            ) WITHOUT ROWID
+        """)
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_message_links_host ON message_links(host)"
+        )
 
         self._init_cleanup_schema()
 
@@ -190,6 +233,7 @@ class SearchDatabase:
                          msg.text, msg.filename, msg.media_type, msg.date,
                          msg.sender_name)
                     )
+                    self._insert_links([msg])
                     self.conn.commit()
                     return cursor.rowcount > 0
             except sqlite3.IntegrityError:
@@ -216,7 +260,51 @@ class SearchDatabase:
                 [(m.message_id, m.channel_id, m.channel_title, m.text,
                   m.filename, m.media_type, m.date, m.sender_name) for m in messages]
             )
+            self._insert_links(messages)
             self.conn.commit()
+
+    def _insert_links(self, messages: List[IndexedMessage]):
+        """Store the links of messages. The caller holds the lock and commits."""
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO message_links VALUES (?, ?, ?, ?)",
+            [(m.channel_id, m.message_id, url, _link_host(url))
+             for m in messages for url in m.links],
+        )
+
+    def find_link_messages(self, hosts: Tuple[str, ...],
+                           channel_id: Optional[int] = None) -> List[dict]:
+        """Messages that link to one of the hosts; ``urls`` holds their stored links.
+
+        Messages indexed before links were stored are found by their text.
+        """
+        marks = ", ".join("?" for _ in hosts)
+        phrases = " OR ".join('"' + host.replace(".", " ") + '"' for host in hosts)
+        fields = ("m.message_id, m.channel_id, m.channel_title, m.text, "
+                  "m.filename, m.date")
+        # Links first: the planner must not walk all messages
+        query = f"""SELECT {fields}, group_concat(l.url, ' ') AS urls
+                    FROM message_links l
+                    CROSS JOIN messages m ON m.channel_id = l.channel_id
+                                         AND m.message_id = l.message_id
+                    WHERE l.host IN ({marks})
+                      AND (?1x IS NULL OR m.channel_id = ?1x)
+                    GROUP BY m.id
+                    UNION ALL
+                    SELECT {fields}, '' AS urls
+                    FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+                    WHERE messages_fts MATCH ?
+                      AND (?1x IS NULL OR m.channel_id = ?1x)""".replace("?1x", "?")
+        # Its own connection: this runs in a worker thread beside the indexer
+        conn = sqlite3.connect(self.db_path, timeout=15)
+        try:
+            cursor = conn.execute(
+                query,
+                (*hosts, channel_id, channel_id, phrases, channel_id, channel_id),
+            )
+            columns = [desc[0] for desc in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        finally:
+            conn.close()
 
     def fts_search(self, query: str, limit: int = 200) -> List[dict]:
         """Run FTS5 prefix search to get candidate messages.
@@ -224,8 +312,7 @@ class SearchDatabase:
         Returns list of dicts with all message fields plus BM25 rank score.
         Uses prefix matching (query*) to broaden results for fuzzy re-ranking.
         """
-        tokens = query.strip().split()
-        fts_query = " OR ".join(f'"{t}"*' for t in tokens if t)
+        fts_query = _fts_prefix_query(query.split())
         if not fts_query:
             return []
 
@@ -249,7 +336,7 @@ class SearchDatabase:
         Used for cross-language search where tokens come from multiple
         language variants of the query.
         """
-        fts_query = " OR ".join(f'"{t}"*' for t in tokens if t)
+        fts_query = _fts_prefix_query(tokens)
         if not fts_query:
             return []
 
@@ -292,22 +379,61 @@ class SearchDatabase:
         row = cursor.fetchone()
         return row[0] if row else 0
 
-    def update_sync_state(self, channel_id: int, channel_title: str,
-                          last_msg_id: int, total_indexed: int):
-        """Update sync state for a channel."""
+    def start_sync(self, channel_id: int, channel_title: str, newest_id: int):
+        """Note that messages up to newest_id exist and still have to be read"""
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()
+        last_id = self.get_sync_state(channel_id)
         with self._lock:
+            if newest_id > last_id:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO sync_gaps VALUES (?, ?, ?)",
+                    (channel_id, last_id, newest_id + 1),
+                )
             self.conn.execute(
-                """INSERT INTO sync_state (channel_id, channel_title, last_synced_message_id,
-                                           total_indexed, last_sync_time)
-                   VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO sync_state (channel_id, channel_title,
+                                           last_synced_message_id, last_sync_time)
+                   VALUES (?, ?, ?, ?)
                    ON CONFLICT(channel_id) DO UPDATE SET
                        channel_title = excluded.channel_title,
                        last_synced_message_id = excluded.last_synced_message_id,
-                       total_indexed = excluded.total_indexed,
                        last_sync_time = excluded.last_sync_time""",
-                (channel_id, channel_title, last_msg_id, total_indexed, now)
+                (channel_id, channel_title, max(newest_id, last_id), now)
+            )
+            self.conn.commit()
+
+    def get_sync_gaps(self, channel_id: int) -> List[Tuple[int, int]]:
+        """Unread id ranges of a channel, newest first. Both ends are exclusive."""
+        return self.conn.execute(
+            "SELECT gap_low, gap_high FROM sync_gaps WHERE channel_id = ? "
+            "ORDER BY gap_high DESC",
+            (channel_id,)
+        ).fetchall()
+
+    def shrink_sync_gap(self, channel_id: int, gap_low: int, gap_high: int):
+        """Everything from gap_high up is read. A gap with nothing left is removed."""
+        with self._lock:
+            if gap_high <= gap_low + 1:
+                self.conn.execute(
+                    "DELETE FROM sync_gaps WHERE channel_id = ? AND gap_low = ?",
+                    (channel_id, gap_low)
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE sync_gaps SET gap_high = ? "
+                    "WHERE channel_id = ? AND gap_low = ?",
+                    (gap_high, channel_id, gap_low)
+                )
+            self.conn.commit()
+
+    def request_full_sync(self):
+        """Read every known channel again from the top at the next sync"""
+        with self._lock:
+            self.conn.execute("DELETE FROM sync_gaps")
+            self.conn.execute(
+                "INSERT INTO sync_gaps "
+                "SELECT channel_id, 0, last_synced_message_id + 1 FROM sync_state "
+                "WHERE last_synced_message_id > 0"
             )
             self.conn.commit()
 
@@ -629,6 +755,12 @@ class SearchDatabase:
             )
             self.conn.execute(
                 "DELETE FROM sync_state WHERE channel_id = ?", (channel_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM sync_gaps WHERE channel_id = ?", (channel_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM message_links WHERE channel_id = ?", (channel_id,)
             )
             self.conn.execute(
                 "DELETE FROM channel_meta WHERE channel_id = ?", (channel_id,)

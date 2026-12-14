@@ -120,7 +120,7 @@ layui.use(['table', 'element', 'form', 'layer'], function () {
   }
 
   // ---------------------------------------------------------------------------
-  // Layui paging -> English. Layui ships Chinese labels; translate after render.
+  // Layui paging
   // ---------------------------------------------------------------------------
 
   function pageOpts(len, limit) {
@@ -132,30 +132,6 @@ layui.use(['table', 'element', 'form', 'layer'], function () {
       first: 'First', last: 'Last', prev: 'Prev', next: 'Next',
       layout: ['count', 'prev', 'page', 'next', 'limit', 'skip']
     };
-  }
-
-  function localizePaging($container) {
-    $container.find('.layui-laypage').each(function () {
-      var $p = $(this);
-      $p.find('.layui-laypage-count').each(function () {
-        var m = (this.textContent || '').match(/\d+/);
-        if (m) this.textContent = ' ' + m[0] + ' total ';
-      });
-      $p.find('.layui-laypage-limits option').each(function () {
-        var m = (this.textContent || '').match(/\d+/);
-        if (m) this.textContent = m[0] + ' / page';
-      });
-      $p.find('.layui-laypage-skip').contents().each(function () {
-        if (this.nodeType === 3) { // text node: "到第" + input + "页"
-          this.textContent = this.textContent
-            .replace('到第', ' Go to ')
-            .replace('页', '');
-        }
-      });
-      $p.find('.layui-laypage-skip button').each(function () {
-        if ((this.textContent || '').indexOf('确定') >= 0) this.textContent = 'Go';
-      });
-    });
   }
 
   // ---------------------------------------------------------------------------
@@ -345,7 +321,6 @@ layui.use(['table', 'element', 'form', 'layer'], function () {
       done: function () {
         bindRowSelection($container);
         syncCheckboxes($container);
-        localizePaging($container);
         if (opts.done) opts.done();
       }
     }, opts.tableExtra || {}));
@@ -412,7 +387,6 @@ layui.use(['table', 'element', 'form', 'layer'], function () {
       height: 'full-320',
       cols: [cols],
       text: { none: 'No matches.' },
-      done: function () { localizePaging($c); }
     });
   }
 

@@ -13,3 +13,4 @@ requests==2.34.2
 rapidfuzz==3.14.7
 langdetect==1.0.9
 deep-translator==1.11.4
+anyascii==0.3.3

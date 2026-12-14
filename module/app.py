@@ -1,6 +1,7 @@
 """Application module"""
 
 import asyncio
+import io
 import os
 import time
 from asyncio import Lock
@@ -180,6 +181,9 @@ class TaskNode:
         self.download_status: dict = {}
         self.upload_status: dict = {}
         self.upload_stat_dict: dict = {}
+        # Albums being forwarded: group id -> message id -> local file, and the result
+        self.forwarding_files: dict = {}
+        self.media_group_results: dict = {}
         self.topic_id = topic_id
         self.reply_to_message = None
         self.cloud_drive_upload_stat_dict: dict = {}
@@ -425,6 +429,13 @@ class Application:
         self.enable_download_txt: bool = False
         self.download_timeout: int = 600  # Default 10 minutes
 
+        # Delete a message once its file is saved
+        self.delete_after_download: bool = True
+        self.english_file_names: bool = True
+        self.name_images_after_file: bool = True
+        self.open_browser: bool = True
+        self.file_namer = None
+
         # Cleanup configuration
         self.cleanup_enabled: bool = True
         self.cleanup_idle_hours: int = 3
@@ -522,7 +533,9 @@ class Application:
             "file_name_prefix_split", self.file_name_prefix_split
         )
         self.web_host = _config.get("web_host", self.web_host)
-        self.web_port = _config.get("web_port", self.web_port)
+        self.web_port = int(
+            os.environ.get("TMD_WEB_PORT") or _config.get("web_port", self.web_port)
+        )
 
         # TODO: add check if expression exist syntax error
 
@@ -582,6 +595,14 @@ class Application:
         self.download_timeout = get_config(
             _config, "download_timeout", self.download_timeout, int
         )
+
+        for name in (
+            "delete_after_download",
+            "english_file_names",
+            "name_images_after_file",
+            "open_browser",
+        ):
+            setattr(self, name, get_config(_config, name, getattr(self, name), bool))
 
         # Load cleanup configuration
         cleanup_config = _config.get("cleanup", {})
@@ -888,13 +909,16 @@ class Application:
         immediate: bool
             If update config immediate,default True
         """
-        # TODO: fix this not exist chat
-        if not self.app_data.get("chat") and self.config.get("chat"):
-            self.app_data["chat"] = [
-                {"chat_id": item.get("chat_id", idx)}
-                for idx, item in enumerate(self.config["chat"])
-            ]
-        idx = 0
+        config_chats = {
+            item["chat_id"]: item
+            for item in self.config.get("chat") or []
+            if "chat_id" in item
+        }
+        if not self.app_data.get("chat"):
+            self.app_data["chat"] = []
+        data_chats = {
+            item["chat_id"]: item for item in self.app_data["chat"] if "chat_id" in item
+        }
         # pylint: disable = R1733
         for key, value in self.chat_download_config.items():
             # pylint: disable = W0201
@@ -917,17 +941,15 @@ class Application:
             if not value.ids_to_retry and key in self.retry_sessions:
                 self.retry_sessions.pop(key, None)
 
-            if idx >= len(self.app_data["chat"]):
-                self.app_data["chat"].append({})
-
-            if value.finish_task:
-                self.config["chat"][idx]["last_read_message_id"] = (
+            if value.finish_task and key in config_chats:
+                config_chats[key]["last_read_message_id"] = (
                     value.last_read_message_id + 1
                 )
 
-            self.app_data["chat"][idx]["chat_id"] = key
-            self.app_data["chat"][idx]["ids_to_retry"] = value.ids_to_retry
-            idx += 1
+            if key not in data_chats:
+                data_chats[key] = {"chat_id": key}
+                self.app_data["chat"].append(data_chats[key])
+            data_chats[key]["ids_to_retry"] = value.ids_to_retry
 
         if not os.environ.get("TMD_SAVE_PATH"):
             self.config["save_path"] = self.save_path
@@ -955,12 +977,36 @@ class Application:
         self.config["group_add_advertisement"] = self.group_add_advertisement
 
         if immediate:
-            with open(self.config_file, "w", encoding="utf-8") as yaml_file:
-                _yaml.dump(self.config, yaml_file)
+            self._save_yaml(self.config_file, self.config)
+            self._save_yaml(self.app_data_file, self.app_data)
 
-        if immediate:
-            with open(self.app_data_file, "w", encoding="utf-8") as yaml_file:
-                _yaml.dump(self.app_data, yaml_file)
+    def _save_yaml(self, path: str, data: dict):
+        """Write a YAML file so that a crash cannot leave it empty or cut off"""
+        buffer = io.StringIO()
+        _yaml.dump(data, buffer)
+        text = buffer.getvalue()
+
+        def write(target: str):
+            with open(target, "w", encoding="utf-8") as yaml_file:
+                yaml_file.write(text)
+                yaml_file.flush()
+                os.fsync(yaml_file.fileno())
+
+        temp_path = f"{path}.tmp"
+        write(temp_path)
+        try:
+            os.replace(temp_path, path)
+        except OSError:
+            # Docker mounts these as single files, which cannot be replaced. Keep a
+            # good copy in the sessions folder while the file is being rewritten.
+            os.remove(temp_path)
+            if os.path.isdir(self.session_file_path):
+                write(
+                    os.path.join(
+                        self.session_file_path, f"{os.path.basename(path)}.bak"
+                    )
+                )
+            write(path)
 
     def set_language(self, language: Language):
         """Set Language"""
@@ -973,9 +1019,14 @@ class Application:
             os.path.join(os.path.abspath("."), self.config_file), encoding="utf-8"
         ) as f:
             config = _yaml.load(f.read())
-            if config:
-                self.config = config
-                self.assign_config(self.config)
+            if not config:
+                # Going on would save the defaults over it
+                raise ValueError(
+                    f"{self.config_file} is empty. Restore it from a backup, or from "
+                    f"{self.config_file}.bak in {self.session_file_path} if it is there."
+                )
+            self.config = config
+            self.assign_config(self.config)
 
         if os.path.exists(os.path.join(os.path.abspath("."), self.app_data_file)):
             with open(

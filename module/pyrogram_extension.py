@@ -291,43 +291,58 @@ async def upload_telegram_chat(
     message: pyrogram.types.Message,
     download_status: DownloadStatus,
     file_name: str = None,
-):
-    """Upload telegram chat"""
-    # upload telegram
-    if node.upload_telegram_chat_id:
-        if download_status is DownloadStatus.SkipDownload and message.media:
-            if message.media_group_id:
-                await proc_cache_forward(client, node, message, True, app)
-            return
+) -> List[int]:
+    """Forward a message to the target chat.
 
-        if download_status is DownloadStatus.SuccessDownload or (
-            download_status is DownloadStatus.SkipDownload and not message.media
-        ):
-            try:
-                await upload_telegram_chat_message(
-                    client,
-                    upload_user,
-                    app,
-                    node,
-                    message,
-                    file_name,
-                )
-            except Exception as e:
-                logger.exception(f"Upload file {file_name} error: {e}")
-            finally:
-                if file_name and app.after_upload_telegram_delete:
-                    os.remove(file_name)
+    Returns the ids of the messages whose file has now arrived there. Their local
+    files are removed if after_upload_telegram_delete is set.
+    """
+    if not node.upload_telegram_chat_id:
+        return []
 
-            # forward text
-            # FIXME: fix upload text
-            # if (
-            #     download_status is DownloadStatus.SkipDownload
-            #     and message.text
-            #     and bot
-            # ):
-            #     await upload_telegram_chat(
-            #         client, app, node.upload_telegram_chat_id, message, file_name
-            #     )
+    if download_status is DownloadStatus.SkipDownload and message.media:
+        if message.media_group_id:
+            await proc_cache_forward(client, node, message, True, app)
+            return _finish_forwarded_files(app, node, message.media_group_id)
+        return []
+
+    if download_status is DownloadStatus.SuccessDownload or (
+        download_status is DownloadStatus.SkipDownload and not message.media
+    ):
+        status = await upload_telegram_chat_message(
+            client, upload_user, app, node, message, file_name
+        )
+        if not file_name:
+            return []
+        if status is ForwardStatus.SuccessForward:
+            _remove_forwarded_file(app, file_name)
+            return [message.id]
+        if status is ForwardStatus.CacheForward:
+            # Part of an album, which is sent once all its items are uploaded
+            group_id = message.media_group_id
+            node.forwarding_files.setdefault(group_id, {})[message.id] = file_name
+            return _finish_forwarded_files(app, node, group_id)
+        logger.error(f"Forward failed, keeping the message and {file_name}")
+
+    return []
+
+
+def _remove_forwarded_file(app: Application, file_name: str):
+    """Remove the local copy of a forwarded file"""
+    if app.after_upload_telegram_delete and os.path.exists(file_name):
+        os.remove(file_name)
+
+
+def _finish_forwarded_files(
+    app: Application, node: TaskNode, group_id: str
+) -> List[int]:
+    """Clean up after an album has been sent; returns the ids of its messages"""
+    if node.media_group_results.get(group_id) is not ForwardStatus.SuccessForward:
+        return []
+    files = node.forwarding_files.pop(group_id, {})
+    for file_name in files.values():
+        _remove_forwarded_file(app, file_name)
+    return list(files)
 
 
 async def upload_telegram_chat_message(
@@ -901,7 +916,8 @@ async def proc_cache_forward(
         # Check if the message's media group is valid
         media_group = node.media_group_ids.get(message.media_group_id)
         if not media_group:
-            return
+            # Another item of this album has just sent it
+            return ForwardStatus.CacheForward
 
         # Check if all items are in a valid state for forwarding
         for key, media_item in media_group.items():
@@ -963,6 +979,7 @@ async def proc_cache_forward(
     ):
         forward_status = ForwardStatus.FailedForward
 
+    node.media_group_results[message.media_group_id] = forward_status
     node.stat_forward(forward_status, len(multi_media))
 
     return ForwardStatus.CacheForward

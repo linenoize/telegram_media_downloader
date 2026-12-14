@@ -24,6 +24,7 @@
     </div>
   </div>
 
+  <script src="../static/i18n/en.js"></script>
   <script src="../static/layui/layui.js"></script>
   <script src="../static/aes/crypto-js-master/crypto-js.js"></script>
   <script src="../static/request/index.js"></script>
@@ -31,7 +32,7 @@
     const $ = layui.$
     const layer = layui.layer
 
-    //加密方法
+    // Encrypt the password
     const encrypt = (word) => {
       const key = CryptoJS.enc.Utf8.parse("1234123412ABCDEF");
       const iv = CryptoJS.enc.Utf8.parse('ABCDEF1234123412');

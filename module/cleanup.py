@@ -4,7 +4,7 @@ import asyncio
 import os
 import time
 from datetime import datetime
-from typing import Dict, List, Set, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import pyrogram
 from loguru import logger
@@ -43,10 +43,19 @@ class CleanupManager:
         self.enabled = enabled
         self.last_download_time = time.time()
         self.cleanup_running = False
-        self.skipped_messages: Dict[Union[int, str], Set[int]] = {}
-        self.bot_status_messages: Dict[Union[int, str], List[int]] = {}
+        # Keyed by (client, chat id). In private chats and basic groups a message id
+        # only means something to the account that saw it, and Telegram deletes by id
+        # alone, so a message must be deleted by the client it came from.
+        self.skipped_messages: Dict[
+            Tuple[pyrogram.Client, Union[int, str]], Set[int]
+        ] = {}
+        self.bot_status_messages: Dict[
+            Tuple[pyrogram.Client, Union[int, str]], List[int]
+        ] = {}
         self.is_running = True
-        self.downloads_since_last_cleanup = False  # Track if downloads occurred since last cleanup
+        self.downloads_since_last_cleanup = (
+            False  # Track if downloads occurred since last cleanup
+        )
 
     def update_activity(self):
         """Update the last download activity timestamp and mark downloads occurred."""
@@ -54,13 +63,19 @@ class CleanupManager:
         self.downloads_since_last_cleanup = True
 
     def add_skipped_message(
-        self, chat_id: Union[int, str], message_id: int, reason: str = None
+        self,
+        owner: pyrogram.Client,
+        chat_id: Union[int, str],
+        message_id: int,
+        reason: Optional[str] = None,
     ):
         """
         Track a skipped message for potential cleanup.
 
         Parameters
         ----------
+        owner : pyrogram.Client
+            The client the message was received with
         chat_id : Union[int, str]
             The chat ID where the message is located
         message_id : int
@@ -68,24 +83,24 @@ class CleanupManager:
         reason : str, optional
             The reason for skipping (for logging)
         """
-        if chat_id not in self.skipped_messages:
-            self.skipped_messages[chat_id] = set()
-        self.skipped_messages[chat_id].add(message_id)
+        self.skipped_messages.setdefault((owner, chat_id), set()).add(message_id)
 
-    def add_bot_status_message(self, chat_id: Union[int, str], message_id: int):
+    def add_bot_status_message(
+        self, owner: pyrogram.Client, chat_id: Union[int, str], message_id: int
+    ):
         """
         Track a bot status message for cleanup.
 
         Parameters
         ----------
+        owner : pyrogram.Client
+            The client that sent the message
         chat_id : Union[int, str]
             The chat ID where the status message is located
         message_id : int
             The message ID of the status message
         """
-        if chat_id not in self.bot_status_messages:
-            self.bot_status_messages[chat_id] = []
-        self.bot_status_messages[chat_id].append(message_id)
+        self.bot_status_messages.setdefault((owner, chat_id), []).append(message_id)
 
     async def check_and_cleanup(self):
         """
@@ -139,10 +154,10 @@ class CleanupManager:
             total_skipped_logged = 0
 
             # Clean up skipped messages (already downloaded)
-            for chat_id, message_ids in self.skipped_messages.items():
+            for (owner, chat_id), message_ids in list(self.skipped_messages.items()):
                 try:
                     deleted_count = await self._cleanup_chat_messages(
-                        chat_id, list(message_ids)
+                        owner, chat_id, list(message_ids)
                     )
                     total_deleted += deleted_count
                 except Exception as e:
@@ -152,9 +167,9 @@ class CleanupManager:
                     )
 
             # Clean up bot status messages
-            for chat_id, message_ids in self.bot_status_messages.items():
+            for (owner, chat_id), message_ids in list(self.bot_status_messages.items()):
                 try:
-                    await self._cleanup_bot_messages(chat_id, message_ids)
+                    await self._cleanup_bot_messages(owner, chat_id, message_ids)
                 except Exception as e:
                     logger.error(
                         f"{_t('Error cleaning up bot messages in chat')} {chat_id}: {e}",
@@ -186,7 +201,7 @@ class CleanupManager:
             self.downloads_since_last_cleanup = False
 
     async def _cleanup_chat_messages(
-        self, chat_id: Union[int, str], message_ids: List[int]
+        self, owner: pyrogram.Client, chat_id: Union[int, str], message_ids: List[int]
     ) -> int:
         """
         Delete messages from a chat that were skipped because already downloaded.
@@ -216,9 +231,7 @@ class CleanupManager:
 
                 try:
                     # Only delete messages that were actually skipped because already downloaded
-                    await self.client.delete_messages(
-                        chat_id=chat_id, message_ids=batch
-                    )
+                    await owner.delete_messages(chat_id=chat_id, message_ids=batch)
                     deleted_count += len(batch)
                     logger.info(
                         f"{_t('Deleted')} {len(batch)} {_t('already-downloaded messages from chat')} {chat_id}"
@@ -245,7 +258,7 @@ class CleanupManager:
         return deleted_count
 
     async def _cleanup_bot_messages(
-        self, chat_id: Union[int, str], message_ids: List[int]
+        self, owner: pyrogram.Client, chat_id: Union[int, str], message_ids: List[int]
     ):
         """
         Delete bot status messages.
@@ -267,9 +280,7 @@ class CleanupManager:
                 batch = message_ids[i : i + batch_size]
 
                 try:
-                    await self.client.delete_messages(
-                        chat_id=chat_id, message_ids=batch
-                    )
+                    await owner.delete_messages(chat_id=chat_id, message_ids=batch)
                     logger.info(
                         f"{_t('Deleted')} {len(batch)} {_t('bot status messages from chat')} {chat_id}"
                     )
@@ -280,9 +291,7 @@ class CleanupManager:
                     )
 
         except Exception as e:
-            logger.error(
-                f"{_t('Error cleaning up bot messages')}: {e}", exc_info=True
-            )
+            logger.error(f"{_t('Error cleaning up bot messages')}: {e}", exc_info=True)
 
     async def _log_non_downloaded_skips(self) -> int:
         """
@@ -308,9 +317,9 @@ class CleanupManager:
                         if status == DownloadStatus.SkipDownload:
                             # Check if this was NOT in our tracked skipped messages
                             # (meaning it was skipped for a different reason)
-                            if (
-                                chat_id not in self.skipped_messages
-                                or msg_id not in self.skipped_messages[chat_id]
+                            if not any(
+                                key[1] == chat_id and msg_id in ids
+                                for key, ids in self.skipped_messages.items()
                             ):
                                 # Log this message
                                 with open(log_file, "a", encoding="utf-8") as f:

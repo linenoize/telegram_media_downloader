@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 import time
-from typing import List, Optional, Tuple, Union
+from typing import Iterable, List, Optional, Tuple, Union
 
 import pyrogram
 from loguru import logger
@@ -16,6 +16,7 @@ from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.bot import notify_admin_retry_started, start_download_bot, stop_download_bot
 from module.cleanup import CleanupManager
 from module.download_stat import update_download_status
+from module.file_naming import FileNamer, without_volume
 from module.get_chat_history_v2 import get_chat_history_v2
 from module.language import _t
 from module.pyrogram_extension import (
@@ -28,7 +29,7 @@ from module.pyrogram_extension import (
     set_meta_data,
     upload_telegram_chat,
 )
-from module.web import init_web
+from module.web import init_web, open_browser
 from utils.format import truncate_filename, validate_title
 from utils.log import LogFilter
 from utils.meta import print_meta
@@ -50,6 +51,7 @@ app = Application(CONFIG_NAME, DATA_FILE_NAME, APPLICATION_NAME)
 queue: asyncio.Queue = asyncio.Queue()
 RETRY_TIME_OUT = 3
 cleanup_manager: Optional[CleanupManager] = None
+file_namer: Optional[FileNamer] = None
 
 logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
 logging.getLogger("pyrogram.client").addFilter(LogFilter())
@@ -98,7 +100,141 @@ def _move_to_download_path(temp_download_path: str, download_path: str):
 
     directory, _ = os.path.split(download_path)
     os.makedirs(directory, exist_ok=True)
-    shutil.move(temp_download_path, download_path)
+    try:
+        os.replace(temp_download_path, download_path)
+        return
+    except OSError:
+        # Usually a different drive: copy, then rename, so an interrupted copy
+        # never looks like a finished download
+        pass
+    part_path = f"{download_path}.part"
+    try:
+        shutil.copyfile(temp_download_path, part_path)
+        if os.path.getsize(part_path) != os.path.getsize(temp_download_path):
+            raise OSError(f"incomplete copy: {part_path}")
+        os.replace(part_path, download_path)
+    except OSError:
+        if os.path.exists(part_path):
+            os.remove(part_path)
+        raise
+    os.remove(temp_download_path)
+
+
+class SaveFileError(Exception):
+    """The finished download could not be written to the download folder"""
+
+
+async def _finish_download(
+    media_size: int, temp_download_path: str, download_path: str, ui_file_name: str
+):
+    """Check a finished download and move it to the download folder"""
+    _check_download_finish(media_size, temp_download_path, ui_file_name)
+    await asyncio.sleep(0.5)
+    try:
+        await asyncio.to_thread(
+            _move_to_download_path, temp_download_path, download_path
+        )
+    except OSError as e:
+        raise SaveFileError(str(e)) from e
+
+
+def _find_free_path(download_path: str, media_size: int) -> Tuple[str, bool]:
+    """Find where to save a file, and whether it has already been downloaded
+
+    A file of another size is an incomplete download and gets replaced. If names have
+    no message id it may just as well be a different file, so it is kept.
+    """
+    candidate = download_path
+    number = 2
+    while _is_exist(candidate):
+        file_size = os.path.getsize(candidate)
+        if file_size and (not media_size or file_size == media_size):
+            return candidate, True
+        if not file_size or "message_id" in app.file_name_prefix:
+            return candidate, False
+        stem, suffix = os.path.splitext(download_path)
+        candidate = f"{stem} ({number}){suffix}"
+        number += 1
+    return candidate, False
+
+
+async def _choose_file_name(
+    client: pyrogram.Client,
+    node: TaskNode,
+    message: pyrogram.types.Message,
+    media_obj,
+    file_name: str,
+) -> str:
+    """Name a file in English, and an image after the file it was posted with"""
+    original = os.path.basename(file_name)
+    if not file_namer or message.voice or message.video_note:
+        return original
+
+    # Message ids in a private chat differ between the bot and the user account
+    account = "bot" if node.client else "user"
+    saved = file_namer.saved_name(account, node.chat_id, message.id)
+    if saved:
+        return saved
+
+    suffix = os.path.splitext(original)[1]
+    caption = message.caption or app.get_caption_name(
+        node.chat_id, message.media_group_id
+    )
+    if caption and "caption" in app.file_name_prefix:
+        caption = await file_namer.english_name(validate_title(caption))
+
+    name = original
+    if message.photo:
+        companion = await file_namer.find_companion(
+            client, account, node.chat_id, message
+        )
+        if companion:
+            stem = await file_namer.english_name(without_volume(companion.stem))
+            base = app.get_file_name(companion.message_id, stem, caption)
+            name = f"{base} - img {message.id}{suffix}"
+    else:
+        file_namer.remember(account, node.chat_id, message)
+        media_name = getattr(media_obj, "file_name", None)
+        if media_name:
+            stem = os.path.splitext(os.path.basename(os.path.normpath(media_name)))[0]
+            stem = await file_namer.english_name(stem)
+            name = app.get_file_name(message.id, stem, caption) + suffix
+    name = truncate_filename(name)
+    file_namer.save_name(account, node.chat_id, message.id, name)
+    return name
+
+
+# Chats where this account may not delete messages
+_undeletable_chats: set = set()
+
+
+async def delete_downloaded_messages(
+    client: pyrogram.Client, node: TaskNode, message_ids: Iterable[int]
+):
+    """Delete messages whose files are saved. client must be the one that received them."""
+    message_ids = list(message_ids)
+    if (
+        not app.delete_after_download
+        or not message_ids
+        or node.chat_id in _undeletable_chats
+    ):
+        return
+    for _ in range(2):
+        try:
+            await client.delete_messages(chat_id=node.chat_id, message_ids=message_ids)
+            return
+        except pyrogram.errors.FloodWait as e:
+            await asyncio.sleep(e.value)
+        except (
+            pyrogram.errors.ChatAdminRequired,
+            pyrogram.errors.MessageDeleteForbidden,
+        ):
+            _undeletable_chats.add(node.chat_id)
+            logger.info(f"No permission to delete messages in chat {node.chat_id}")
+            return
+        except Exception as e:
+            logger.warning(f"Could not delete messages in chat {node.chat_id}: {e}")
+            return
 
 
 def _check_timeout(retry: int, _: int):
@@ -379,7 +515,8 @@ async def download_task(
 
     file_size = os.path.getsize(file_name) if file_name else 0
 
-    await upload_telegram_chat(
+    # Messages whose content is safe, either on disk or at the forward target
+    saved_ids = await upload_telegram_chat(
         client,
         node.upload_user if node.upload_user else client,
         app,
@@ -394,6 +531,7 @@ async def download_task(
         not node.upload_telegram_chat_id
         and download_status is DownloadStatus.SuccessDownload
     ):
+        saved_ids = [message.id]
         if await app.upload_file(file_name):
             node.upload_success_count += 1
 
@@ -404,11 +542,7 @@ async def download_task(
         file_size,
     )
 
-    # Delete the message after successful download
-    if download_status is DownloadStatus.SuccessDownload:
-        await client.delete_messages(chat_id=node.chat_id, message_ids=message.id)
-
-
+    await delete_downloaded_messages(client, node, saved_ids)
 
 # pylint: disable = R0915,R0914
 
@@ -469,29 +603,50 @@ async def download_media(
             file_name, temp_file_name, file_format = await _get_media_meta(
                 node.chat_id, message, _media, _type
             )
+            original_file_name = file_name
             media_size = getattr(_media, "file_size", 0)
 
-            ui_file_name = file_name
-            if app.hide_file_name:
-                ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
-
             if _can_download(_type, file_formats, file_format):
-                if _is_exist(file_name):
-                    file_size = os.path.getsize(file_name)
-                    if file_size or file_size == media_size:
-                        logger.info(
-                            f"id={message.id} {ui_file_name} "
-                            f"{_t('already download,download skipped')}.\n"
+                # Files from before English names keep the name they have
+                file_name, already_saved = _find_free_path(file_name, media_size)
+                if not already_saved:
+                    chosen = await _choose_file_name(
+                        client, node, message, _media, original_file_name
+                    )
+                    file_name, already_saved = _find_free_path(
+                        os.path.join(os.path.dirname(file_name), chosen), media_size
+                    )
+                    temp_file_name = os.path.join(
+                        os.path.dirname(temp_file_name), chosen
+                    )
+
+                ui_file_name = file_name
+                if app.hide_file_name:
+                    ui_file_name = f"****{os.path.splitext(file_name)[-1]}"
+
+                if already_saved:
+                    logger.info(
+                        f"id={message.id} {ui_file_name} "
+                        f"{_t('already download,download skipped')}.\n"
+                    )
+
+                    # Track this message for cleanup (already downloaded)
+                    global cleanup_manager
+                    if (
+                        cleanup_manager
+                        and app.cleanup_delete_skipped
+                        # Without a size the saved file cannot be checked
+                        and media_size
+                        and not node.upload_telegram_chat_id
+                    ):
+                        cleanup_manager.add_skipped_message(
+                            client,
+                            node.chat_id,
+                            message.id,
+                            reason="already_downloaded",
                         )
 
-                        # Track this message for cleanup (already downloaded)
-                        global cleanup_manager
-                        if cleanup_manager and app.cleanup_delete_skipped:
-                            cleanup_manager.add_skipped_message(
-                                node.chat_id, message.id, reason="already_downloaded"
-                            )
-
-                        return DownloadStatus.SkipDownload, None
+                    return DownloadStatus.SkipDownload, None
             else:
                 return DownloadStatus.SkipDownload, None
 
@@ -527,9 +682,9 @@ async def download_media(
             )
 
             if temp_download_path and isinstance(temp_download_path, str):
-                _check_download_finish(media_size, temp_download_path, ui_file_name)
-                await asyncio.sleep(0.5)
-                _move_to_download_path(temp_download_path, file_name)
+                await _finish_download(
+                    media_size, temp_download_path, file_name, ui_file_name
+                )
                 # TODO: if not exist file size or media
                 return DownloadStatus.SuccessDownload, file_name
         except pyrogram.errors.exceptions.bad_request_400.BadRequest:
@@ -597,9 +752,9 @@ async def download_media(
                 )
 
                 if temp_download_path and isinstance(temp_download_path, str):
-                    _check_download_finish(media_size, temp_download_path, ui_file_name)
-                    await asyncio.sleep(0.5)
-                    _move_to_download_path(temp_download_path, file_name)
+                    await _finish_download(
+                        media_size, temp_download_path, file_name, ui_file_name
+                    )
                     logger.info(
                         f"Message[{message.id}]: Download succeeded without progress tracking"
                     )
@@ -610,6 +765,9 @@ async def download_media(
                     )
                     break
 
+            except SaveFileError as e:
+                logger.error(f"Message[{message.id}]: could not save {file_name}: {e}")
+                break
             except Exception as fallback_error:
                 # Fallback also failed - log and retry if attempts remaining
                 logger.error(
@@ -626,6 +784,10 @@ async def download_media(
                         f"This message may have corrupted media or an unsupported format."
                     )
                     break
+        except SaveFileError as e:
+            # A full or missing drive; downloading again would not help
+            logger.error(f"Message[{message.id}]: could not save {file_name}: {e}")
+            break
         except (OSError, ConnectionError) as e:
             # Handle connection loss errors - HookClient handles disconnect logging
             # Only log debug info here to avoid duplicate warnings
@@ -648,6 +810,22 @@ async def download_media(
             break
 
     return DownloadStatus.FailedDownload, None
+
+
+def _remove_stale_temp_files(max_age: float = 24 * 3600):
+    """Delete parts of downloads that were cut off; they are never resumed"""
+    for directory, _, files in os.walk(app.temp_save_path):
+        for name in files:
+            path = os.path.join(directory, name)
+            try:
+                if (
+                    name.endswith(".temp")
+                    and time.time() - os.path.getmtime(path) > max_age
+                ):
+                    os.remove(path)
+                    logger.info(f"Removed unfinished download {path}")
+            except OSError as e:
+                logger.warning(f"Could not remove {path}: {e}")
 
 
 def _load_config():
@@ -857,7 +1035,7 @@ async def download_chat_task(
             await add_download_task(message, node)
         else:
             node.download_status[message.id] = DownloadStatus.SkipDownload
-            await upload_telegram_chat(
+            saved_ids = await upload_telegram_chat(
                 client,
                 node.upload_user,
                 app,
@@ -865,6 +1043,7 @@ async def download_chat_task(
                 message,
                 DownloadStatus.SkipDownload,
             )
+            await delete_downloaded_messages(client, node, saved_ids)
 
     chat_download_config.need_check = True
     chat_download_config.total_task = node.total_task
@@ -957,7 +1136,17 @@ def main():
     app._user_client = client
     try:
         app.pre_run()
+        _remove_stale_temp_files()
+        global file_namer
+        if app.english_file_names or app.name_images_after_file:
+            file_namer = FileNamer(
+                os.path.join(app.session_file_path, "file_names.db"),
+                english=app.english_file_names,
+                match_images=app.name_images_after_file,
+            )
+            app.file_namer = file_namer
         init_web(app)
+        open_browser(app)
 
         set_max_concurrent_transmissions(client, app.max_concurrent_transmissions)
 
@@ -988,7 +1177,9 @@ def main():
             from search.indexer import run_full_sync
 
             search_config = app.config.get("search", {})
-            db_path = search_config.get("db_path", "search_index.db")
+            db_path = os.environ.get("TMD_SEARCH_DB") or search_config.get(
+                "db_path", "search_index.db"
+            )
             search_db = SearchDatabase(db_path)
             search_db.initialize()
             app._search_db = search_db
@@ -1061,6 +1252,8 @@ def main():
         app.loop.run_until_complete(stop_server(client))
         for task in tasks:
             task.cancel()
+        if file_namer:
+            file_namer.close()
         logger.info(_t("Stopped!"))
         check_for_updates(app.proxy)
         logger.info(f"{_t('update config')}......")

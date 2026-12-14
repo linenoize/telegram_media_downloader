@@ -42,8 +42,9 @@ max_download_task: 5
 # Web UI settings
 web_host: 127.0.0.1
 web_port: 8030
+open_browser: true           # Open the web page when the app starts
 
-# Language: EN, CN, etc.
+# Bot language: EN, RU or UA
 language: EN
 
 # Telegram user IDs or @usernames allowed to use bot commands
@@ -55,6 +56,15 @@ enable_download_txt: false
 
 # Download timeout in seconds (0 = no timeout, recommended: 300-600 for large files)
 download_timeout: 600
+
+# Delete a message from Telegram once its file is saved (or forwarded). Chats where
+# your account may not delete messages are left alone. Set to false to keep messages.
+delete_after_download: true
+
+# Name files in English. Names that look foreign are sent to Google Translate.
+english_file_names: true
+# Name an image after the file it was posted with: "123 - Book - img 122.jpg"
+name_images_after_file: true
 
 # Cleanup settings - auto-delete already-downloaded messages from Telegram
 cleanup:

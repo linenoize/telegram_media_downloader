@@ -32,7 +32,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          Copy-Item README.md, README_CN.md ./${{ env.DISTPATH }}
+          Copy-Item README.md ./${{ env.DISTPATH }}
           Compress-Archive -Path ./${{ env.DISTPATH }}/* -DestinationPath ${{ env.DISTPATH }}.zip
       - name: Create release
         uses: softprops/action-gh-release@v3

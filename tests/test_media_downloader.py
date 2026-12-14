@@ -111,6 +111,9 @@ def rest_app(conf: dict):
     app.log_file_path = os.path.join(os.path.abspath("."), "log")
     app.cloud_drive_config = CloudDriveConfig()
     app.hide_file_name = False
+    # Keeps main() from creating a database in the real sessions folder
+    app.english_file_names = False
+    app.name_images_after_file = False
     app.caption_name_dict: dict = {}
     app.max_concurrent_transmissions: int = 1
     app.web_host: str = "localhost"
@@ -358,10 +361,15 @@ def check_for_updates(_: dict = None):
 @mock.patch("media_downloader.get_chat_history_v2", new=get_chat_history)
 @mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
 @mock.patch("media_downloader.check_for_updates", new=check_for_updates)
+# main() must not touch the real temp folder or open a browser
+@mock.patch("media_downloader._remove_stale_temp_files", new=mock.Mock())
+@mock.patch("media_downloader.open_browser", new=mock.Mock())
 class MediaDownloaderTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.loop = asyncio.get_event_loop()
+        # Other tests replace or close the current event loop
+        cls.loop = app.loop
+        asyncio.set_event_loop(app.loop)
         rest_app(MOCK_CONF)
 
     # @mock.patch("media_downloader.app.save_path", new=MOCK_DIR)

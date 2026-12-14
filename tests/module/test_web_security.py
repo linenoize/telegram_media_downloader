@@ -96,6 +96,33 @@ class WebSecurityTestCase(unittest.TestCase):
         )
         self.assertEqual(app.web_login_secret, "")
 
+    def test_docker_listens_on_all_container_addresses(self):
+        with mock.patch.dict("os.environ", {"TMD_WEB_HOST": "0.0.0.0"}):
+            self.assertEqual(self._bound_host(_app("127.0.0.1")), "0.0.0.0")
+            self.assertEqual(
+                web.get_web_url(_app("127.0.0.1")), "http://127.0.0.1:5000/"
+            )
+
+    def test_browser_opens_once_the_server_answers(self):
+        app = _app("127.0.0.1")
+        app.open_browser = True
+        with mock.patch.object(web.webbrowser, "open") as browser, mock.patch.object(
+            web.socket, "create_connection", side_effect=[OSError(), mock.Mock()]
+        ), mock.patch.object(web.threading, "Thread") as thread, mock.patch.dict(
+            "os.environ", {"DISPLAY": ":0"}
+        ):
+            web.open_browser(app)
+            thread.call_args.kwargs["target"]()
+            browser.assert_called_once_with("http://127.0.0.1:5000/")
+
+            thread.reset_mock()
+            app.open_browser = False
+            web.open_browser(app)
+            app.open_browser = True
+            with mock.patch.dict("os.environ", {"TMD_OPEN_BROWSER": "0"}):
+                web.open_browser(app)
+            thread.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

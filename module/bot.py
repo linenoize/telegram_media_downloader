@@ -104,13 +104,17 @@ def _reply_parameters(message: pyrogram.types.Message) -> types.ReplyParameters:
 
 
 def _track_bot_status_message(
-    app: Optional[Application], chat_id: Union[int, str], message_id: int
+    app: Optional[Application],
+    owner: pyrogram.Client,
+    chat_id: Union[int, str],
+    message_id: int,
 ):
+    """Remember a status message for cleanup. owner is the client that sent it."""
     if not app or not app.cleanup_delete_bot_status:
         return
     cleanup_manager = getattr(app, "cleanup_manager", None)
     if cleanup_manager:
-        cleanup_manager.add_bot_status_message(chat_id, message_id)
+        cleanup_manager.add_bot_status_message(owner, chat_id, message_id)
 
 
 def _parse_selector_flags(
@@ -246,7 +250,7 @@ class DownloadBot:
         self.listen_forward_chat: dict = {}
         self.config: dict = {}
         self._yaml = yaml.YAML()
-        self.config_path = os.path.join(os.path.abspath("."), "bot.yaml")
+        self.config_path = os.path.join(os.path.abspath("sessions"), "bot.yaml")
         self.download_command: dict = {}
         self.filter = Filter()
         self.bot_info = None
@@ -273,13 +277,14 @@ class DownloadBot:
 
     def remove_task_node(self, task_id: int):
         """Remove task node"""
-        self.task_node.pop(task_id)
+        self.task_node.pop(task_id, None)
 
-    def stop_task(self, task_id: str):
-        """Stop task"""
+    def stop_task(self, task_id: str, task_type: Optional[TaskType] = None):
+        """Stop one task, or all tasks of a type (every type if None)"""
         if task_id == "all":
             for value in self.task_node.values():
-                value.stop_transmission()
+                if task_type is None or value.task_type is task_type:
+                    value.stop_transmission()
         else:
             try:
                 task = self.task_node.get(int(task_id))
@@ -321,7 +326,8 @@ class DownloadBot:
         """Update config from str."""
         self.config["download_filter"] = self.download_filter
 
-        with open("d", "w", encoding="utf-8") as yaml_file:
+        os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
+        with open(self.config_path, "w", encoding="utf-8") as yaml_file:
             self._yaml.dump(self.config, yaml_file)
 
     async def start(
@@ -382,13 +388,14 @@ class DownloadBot:
             ),
             types.BotCommand("set_language", _t("Set language")),
             types.BotCommand("stop", _t("Stop bot download or forward")),
-            types.BotCommand("search_mega", _t("Search for mega links in a chat")),
+            types.BotCommand("search_mega", _t("Find mega.nz links in your chats")),
             types.BotCommand("search", _t("Fuzzy search across indexed channels")),
             types.BotCommand("searchstatus", _t("Search index statistics")),
             types.BotCommand("searchsync", _t("Sync new messages to search index")),
         ]
 
         self.app = app
+        self.config_path = os.path.join(app.session_file_path, "bot.yaml")
         self.client = client
         self.add_download_task = add_download_task
         self.download_chat_task = download_chat_task
@@ -552,6 +559,7 @@ class DownloadBot:
                 allowed_user_ids=self.allowed_user_ids,
                 download_directory=app.save_path,
                 translator=getattr(app, '_translator', None),
+                file_namer=app.file_namer,
             )
 
 
@@ -719,7 +727,7 @@ async def set_language(client: pyrogram.Client, message: pyrogram.types.Message)
     if len(message.text.split()) != 2:
         await client.send_message(
             message.from_user.id,
-            _t("Invalid command format. Please use /set_language en/ru/zh/ua"),
+            _t("Invalid command format. Please use /set_language en/ru/ua"),
         )
         return
 
@@ -734,7 +742,7 @@ async def set_language(client: pyrogram.Client, message: pyrogram.types.Message)
     except KeyError:
         await client.send_message(
             message.from_user.id,
-            _t("Invalid command format. Please use /set_language en/ru/zh/ua"),
+            _t("Invalid command format. Please use /set_language en/ru/ua"),
         )
 
 
@@ -1284,6 +1292,7 @@ async def direct_download(
     )
     _track_bot_status_message(
         _bot.app if download_bot else None,
+        download_bot.bot,
         message.from_user.id,
         last_reply_message.id,
     )
@@ -1540,7 +1549,8 @@ async def download_with_date_prompt(client: pyrogram.Client, message: pyrogram.t
             reply_message,
             reply_parameters=_reply_parameters(message),
         )
-        _track_bot_status_message(_bot.app, message.from_user.id, last_reply_message.id)
+        _track_bot_status_message(
+            _bot.app, client, message.from_user.id, last_reply_message.id)
 
         node = TaskNode(
             chat_id=entity.id,
@@ -1693,7 +1703,8 @@ async def text_download_from_bot(client: pyrogram.Client, message: pyrogram.type
             reply_message,
             reply_parameters=_reply_parameters(message),
         )
-        _track_bot_status_message(_bot.app, message.from_user.id, last_reply_message.id)
+        _track_bot_status_message(
+            _bot.app, client, message.from_user.id, last_reply_message.id)
 
         limit = 0
         if end_offset_id:
@@ -1886,7 +1897,7 @@ async def download_from_bot(client: pyrogram.Client, message: pyrogram.types.Mes
                 reply_parameters=_reply_parameters(message),
             )
             _track_bot_status_message(
-                _bot.app, message.from_user.id, last_reply_message.id
+                _bot.app, client, message.from_user.id, last_reply_message.id
             )
             node = TaskNode(
                 chat_id=entity.id,
@@ -1990,7 +2001,8 @@ async def get_forward_task_node(
         "Forwarding message, please wait...",
         reply_parameters=_reply_parameters(message),
     )
-    _track_bot_status_message(_bot.app, message.from_user.id, last_reply_message.id)
+    _track_bot_status_message(
+            _bot.app, client, message.from_user.id, last_reply_message.id)
 
     node = TaskNode(
         chat_id=src_chat.id,
@@ -2200,6 +2212,8 @@ async def check_new_messages(
         async for message in get_chat_history_v2(  # type: ignore
             client, chat_id, limit=100, offset_id=last_message_id, reverse=True
         ):
+            if node.is_stop_transmission:
+                break
             if message.id > last_message_id:
                 if not node.has_protected_content:
                     await forward_normal_content(client, node, message)
@@ -2218,11 +2232,17 @@ async def start_message_monitor():
     Starts monitoring all chats that need to be forwarded.
     Runs every 60 seconds to check for new messages.
     """
-    last_message_ids = {}  # 存储每个聊天的最后处理的消息ID
+    last_message_ids: dict = {}  # last forwarded message id per chat
 
     while _bot.is_running:
         try:
-            for chat_id, node in _bot.listen_forward_chat.items():
+            for chat_id, node in list(_bot.listen_forward_chat.items()):
+                if node.is_stop_transmission:
+                    # Listening again later starts from the newest message
+                    if _bot.listen_forward_chat.get(chat_id) is node:
+                        del _bot.listen_forward_chat[chat_id]
+                    last_message_ids.pop(chat_id, None)
+                    continue
                 if not node.is_running:
                     continue
 
@@ -2235,7 +2255,7 @@ async def start_message_monitor():
         except Exception as e:
             logger.exception(f"Error in message monitor: {e}")
 
-        await asyncio.sleep(60)  # 每60秒检查一次
+        await asyncio.sleep(60)
 
 
 async def set_listen_forward_msg(
@@ -2271,7 +2291,9 @@ async def set_listen_forward_msg(
         return
 
     if node.chat_id in _bot.listen_forward_chat:
-        _bot.remove_task_node(_bot.listen_forward_chat[node.chat_id].task_id)
+        previous = _bot.listen_forward_chat[node.chat_id]
+        previous.stop_transmission()
+        _bot.remove_task_node(previous.task_id)
 
     node.is_running = True
     _bot.listen_forward_chat[node.chat_id] = node
@@ -2357,7 +2379,7 @@ async def stop_task(
             query.message.id,
             f"{_t('Stop')} {_t(task_type.name)}...",
         )
-        _bot.stop_task(task_id)
+        _bot.stop_task(task_id, task_type)
 
 
 async def handle_download_all(
@@ -2389,7 +2411,8 @@ async def handle_download_all(
             query.from_user.id,
             reply_message,
         )
-        _track_bot_status_message(_bot.app, query.from_user.id, last_reply_message.id)
+        _track_bot_status_message(
+            _bot.app, client, query.from_user.id, last_reply_message.id)
 
         node = TaskNode(
             chat_id=entity.id,

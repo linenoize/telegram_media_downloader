@@ -12,7 +12,6 @@
 </p>
 
 <h3 align="center">
-  <a href="./README_CN.md">中文</a><span> · </span>
   <a href="https://github.com/tangyoha/telegram_media_downloader/discussions/categories/ideas">Feature request</a>
   <span> · </span>
   <a href="https://github.com/tangyoha/telegram_media_downloader/issues">Report a bug</a>
@@ -103,21 +102,24 @@ vi config.yaml
 # In Docker this replaces save_path from config.yaml.
 echo "DOWNLOAD_DIR=/path/to/downloads" > .env
 
-docker-compose build
+docker compose build
 
 # The first time you need to start the foreground
 # enter your phone number and code, then exit(ctrl + c)
-docker-compose run --rm telegram_media_downloader
+docker compose run --rm telegram_media_downloader
 
-# After performing the above operations, all subsequent startups will start in the background
-docker-compose up -d
+# Start in the background and open the web page (Windows: double-click
+# scripts/start_docker.bat). Run it again after `git pull` to upgrade.
+python scripts/start_docker.py
 
-# Upgrade
-git pull
-docker-compose build
-docker-compose down
-docker-compose up -d
+# Stop
+docker compose down
 ```
+
+The web page is at http://127.0.0.1:8030, on this machine only. Put `WEB_PORT=...` in `.env` to use another port.
+Don't run the app in Docker and outside it at the same time: both use the same Telegram session.
+
+The search index is kept in a Docker volume. `start_docker.py` copies an existing `search_index.db` into it once.
 
 ## Upgrade installation
 
@@ -324,8 +326,18 @@ Examples:
 - **`/forward`** - Forward messages to another chat
 - **`/listen_forward`** - Set up automatic forwarding
 - **`/add_filter`** - Add download filter
-- **`/set_language`** - Change bot language (EN/ZH/RU/UA)
+- **`/set_language`** - Change bot language (EN/RU/UA)
 - **`/stop`** - Stop current download or forward task
+
+### Search Commands
+
+- **`/search <words>`** - Find files and messages across your channels (needs `search.enabled`)
+- **`/search_mega [chat] [words]`** - Find mega.nz links, including links hidden behind words. Looks in the index and
+  asks Telegram. Without a chat it covers all your chats; with one (`@name`, link or id) it also reads that chat's
+  newest 1000 posts with links
+- **`/searchsync`** - Index new messages. `/searchsync full` reads every channel again, which fills holes left by older
+  versions and finds hidden links in old posts; it can take hours
+- **`/searchstatus`** - Show the size of the index
 
 ## Timeout Configuration
 
@@ -375,8 +387,17 @@ message_date>=2024-01-01&message_date<=2024-12-31  # Date range
 python3 media_downloader.py
 ```
 
-**Note:** `media_downloader.py` deletes successfully downloaded messages from the source chat.
-If you want to keep messages, run `python3 media_downloader-no-delete.py` instead.
+The web page opens in your browser; set `open_browser: false` to prevent that.
+
+**Note:** a message is deleted from the source chat once its file is saved, if your account may delete there.
+Set `delete_after_download: false` in `config.yaml` to keep messages.
+
+### File names
+
+- Names that look foreign are translated to English with Google Translate, or spelled in Latin letters if that fails.
+  Set `english_file_names: false` to keep the original names and send nothing to Google.
+- An image gets the name of the file it was posted with, for example `123 - Book.epub` and `123 - Book - img 122.jpg`.
+  Set `name_images_after_file: false` to turn this off.
 
 All downloaded media will be stored at the root of `save_path`.
 The specific location reference is as follows:

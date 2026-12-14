@@ -16,7 +16,8 @@ from loguru import logger as loguru_logger
 
 from search.database import SearchDatabase
 from search.fuzzy_search import fuzzy_search, format_results_message, SearchResult
-from search.indexer import extract_message_data
+from search.indexer import extract_message_data, is_indexed_chat
+from utils.format import truncate_filename, validate_title
 
 logger = logging.getLogger("search.commands")
 
@@ -73,6 +74,21 @@ def _generate_export_text(results: List[SearchResult], query: str) -> str:
     return "\n".join(lines)
 
 
+async def _download_target(
+    directory: str, message: pyrogram.types.Message, file_namer=None
+) -> str:
+    """Where to save a search result, with an English name if enabled"""
+    media = message.document or message.video or message.audio or message.animation
+    name = getattr(media, "file_name", None) or ""
+    if name:
+        stem, suffix = os.path.splitext(os.path.basename(os.path.normpath(name)))
+        if file_namer:
+            stem = await file_namer.english_name(stem)
+        name = truncate_filename(validate_title(stem + suffix))
+    # A trailing separator lets Kurigram choose the name
+    return os.path.join(directory, name)
+
+
 def register_search_handlers(
     bot_client: Optional[pyrogram.Client],
     user_client: pyrogram.Client,
@@ -81,6 +97,7 @@ def register_search_handlers(
     allowed_user_ids: list,
     download_directory: Optional[str] = None,
     translator=None,
+    file_namer=None,
 ):
     """Register all search-related event handlers.
 
@@ -307,7 +324,10 @@ def register_search_handlers(
                 os.makedirs(download_path, exist_ok=True)
 
                 file_path = await user_client.download_media(
-                    original_msg, file_name=download_path + os.sep
+                    original_msg,
+                    file_name=await _download_target(
+                        download_path, original_msg, file_namer
+                    ),
                 )
 
                 if file_path:
@@ -409,7 +429,10 @@ def register_search_handlers(
             os.makedirs(download_path, exist_ok=True)
 
             file_path = await user_client.download_media(
-                original_msg, file_name=download_path + os.sep
+                original_msg,
+                    file_name=await _download_target(
+                        download_path, original_msg, file_namer
+                    ),
             )
 
             if file_path:
@@ -456,13 +479,19 @@ def register_search_handlers(
     ):
         from search.indexer import run_full_sync
 
+        reread = message.text.split()[1:] == ["full"]
         status = await client.send_message(
             message.from_user.id,
-            "Syncing new messages...",
+            "Reading all channels again. This can take hours; downloads go on."
+            if reread
+            else "Syncing new messages...\n(/searchsync full reads everything again "
+            "to fill holes and find hidden links)",
             reply_parameters=pyrogram.types.ReplyParameters(message_id=message.id),
         )
         try:
-            await run_full_sync(user_client, db, search_config)
+            if not await run_full_sync(user_client, db, search_config, reread):
+                await status.edit_text("A sync is already running.")
+                return
             total = db.get_total_indexed()
             await status.edit_text(
                 f"Sync complete. Total indexed: <b>{total:,}</b>",
@@ -480,6 +509,9 @@ def register_search_handlers(
 
         chat = message.chat
         if not chat:
+            return
+
+        if not is_indexed_chat(chat.type, search_config):
             return
 
         channel_id = chat.id

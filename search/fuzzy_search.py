@@ -35,7 +35,7 @@ class SearchResult:
     message_link: str = ""
 
 
-def _build_message_link(channel_id: int, message_id: int) -> str:
+def build_message_link(channel_id: int, message_id: int) -> str:
     """Build a Telegram deep link for a message.
 
     For channels/supergroups the link format is:
@@ -232,7 +232,7 @@ def fuzzy_search(
             score=round(score, 1),
             match_field=match_field,
             preview=_truncate_preview(candidate.get("text", "")),
-            message_link=_build_message_link(
+            message_link=build_message_link(
                 candidate["channel_id"], candidate["message_id"]
             ),
         )
