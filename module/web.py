@@ -1,14 +1,17 @@
 """web ui for media download"""
 
 import asyncio
+import ipaddress
 import logging
 import os
+import secrets
 import threading
 from datetime import datetime, timezone
 from typing import Optional
 
 from flask import Flask, jsonify, render_template, request
 from flask_login import LoginManager, UserMixin, login_required, login_user
+from loguru import logger
 
 import utils
 from module.app import Application
@@ -28,7 +31,8 @@ log.setLevel(logging.ERROR)
 _flask_app = Flask(__name__)
 _web_app: Optional[Application] = None
 
-_flask_app.secret_key = "tdl"
+# Signs the login cookie. Random per start: a fixed key would let anyone forge one.
+_flask_app.secret_key = secrets.token_bytes(32)
 _login_manager = LoginManager()
 _login_manager.login_view = "login"
 _login_manager.init_app(_flask_app)
@@ -64,14 +68,34 @@ def get_flask_app() -> Flask:
     return _flask_app
 
 
-def run_web_server(app: Application):
+def _is_loopback(host: Optional[str]) -> bool:
+    """Whether the host is only reachable from this machine"""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
+def _get_bind_host(app: Application) -> str:
+    """Host to listen on: without a login password, only this machine"""
+    if app.web_login_secret or _is_loopback(app.web_host):
+        return app.web_host
+    logger.warning(
+        "web_login_secret is not set, so the web page only listens on 127.0.0.1 "
+        "instead of web_host {!r}. Set a password to allow other machines.",
+        app.web_host,
+    )
+    return "127.0.0.1"
+
+
+def run_web_server(app: Application, host: str):
     """
     Runs a web server using the Flask framework.
     """
 
-    get_flask_app().run(
-        app.web_host, app.web_port, debug=app.debug_web, use_reloader=False
-    )
+    get_flask_app().run(host, app.web_port, debug=app.debug_web, use_reloader=False)
 
 
 # pylint: disable = W0603
@@ -91,11 +115,12 @@ def init_web(app: Application):
         web_login_users = {"root": app.web_login_secret}
     else:
         _flask_app.config["LOGIN_DISABLED"] = True
+    host = _get_bind_host(app)
     if app.debug_web:
-        threading.Thread(target=run_web_server, args=(app,)).start()
+        threading.Thread(target=run_web_server, args=(app, host)).start()
     else:
         threading.Thread(
-            target=get_flask_app().run, daemon=True, args=(app.web_host, app.web_port)
+            target=get_flask_app().run, daemon=True, args=(host, app.web_port)
         ).start()
 
 

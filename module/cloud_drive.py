@@ -1,4 +1,5 @@
 """provide upload cloud drive"""
+
 import asyncio
 import functools
 import importlib
@@ -60,8 +61,8 @@ class CloudDrive:
     def rclone_mkdir(drive_config: CloudDriveConfig, remote_dir: str):
         """mkdir in remote"""
         with Popen(
-            f'"{drive_config.rclone_path}" mkdir "{remote_dir}/"',
-            shell=True,
+            # No shell: names come from Telegram and could contain commands
+            [drive_config.rclone_path, "mkdir", "--", f"{remote_dir}/"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         ):
@@ -118,12 +119,18 @@ class CloudDrive:
             else:
                 file_path = local_file_path
 
-            cmd = (
-                f'"{drive_config.rclone_path}" copy "{file_path}" '
-                f'"{remote_dir}/" --create-empty-src-dirs --ignore-existing --progress'
-            )
-            proc = await asyncio.create_subprocess_shell(
-                cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            # No shell: names come from Telegram and could contain commands
+            proc = await asyncio.create_subprocess_exec(
+                drive_config.rclone_path,
+                "copy",
+                "--create-empty-src-dirs",
+                "--ignore-existing",
+                "--progress",
+                "--",
+                file_path,
+                f"{remote_dir}/",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
             )
             if proc.stdout:
                 async for output in proc.stdout:

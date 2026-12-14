@@ -408,7 +408,7 @@ class Application:
         self.caption_name_dict: dict = {}
         self.caption_entities_dict: dict = {}
         self.max_concurrent_transmissions: int = 1
-        self.web_host: str = "0.0.0.0"
+        self.web_host: str = "127.0.0.1"
         self.web_port: int = 5000
         self.max_download_task: int = 5
         self.language = Language.EN
@@ -546,7 +546,7 @@ class Application:
         )
 
         self.web_login_secret = str(
-            _config.get("web_login_secret", self.web_login_secret)
+            _config.get("web_login_secret") or self.web_login_secret
         )
         self.debug_web = _config.get("debug_web", self.debug_web)
         self.log_level = _config.get("log_level", self.log_level)

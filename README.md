@@ -50,7 +50,7 @@
 #### Web page
 
 > After running, open a browser and visit `localhost:5000`
-> If it is a remote machine, you need to configure web_host: 0.0.0.0
+> If it is a remote machine, you need to configure web_host: 0.0.0.0 and set web_login_secret
 
 
 <img alt="Code style: black" style="width:100%; high:60%;" src="./screenshot/web_ui.gif"/>
@@ -245,10 +245,10 @@ enable_download_txt: false
 - **file_name_prefix_split** - Custom file name prefix symbol, the default is `-`
 - **max_download_task** - The maximum number of task download tasks, the default is 5.
 - **hide_file_name** - Whether to hide the web interface file name, default `false`
-- **web_host** - Web host
+- **web_host** - Web host, the default is `127.0.0.1` (this machine only). Other addresses also need `web_login_secret`
 - **web_port** - Web port
 - **language** - Application language, the default is English (`EN`), optional `ZH`(Chinese),`RU`,`UA`
-- **web_login_secret** - Web page login password, if not configured, no login is required to access the web page
+- **web_login_secret** - Web page login password, if not configured, no login is required and the web page is only available on this machine
 - **log_level** - see `logging._nameToLevel`.
 - **forward_limit** - Limit the number of forwards per minute, the default is 33, please do not modify this parameter by default.
 - **allowed_user_ids** - Who is allowed to use the robot? The default login account can be used. Please add single quotes to the name with @.

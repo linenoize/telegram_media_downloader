@@ -51,7 +51,7 @@
 #### 网页
 
 > 运行后打开浏览器访问`localhost:5000`
-> 如果是远程机器需要配置web_host: 0.0.0.0
+> 如果是远程机器需要配置web_host: 0.0.0.0，并设置web_login_secret
 
 
 <img alt="Code style: black" style="width:100%; high:60%;" src="./screenshot/web_ui.gif"/>
@@ -243,7 +243,7 @@ enable_download_txt: false
 - **web_host** - web界面地址
 - **web_port** - web界面端口
 - **language** - 应用语言，默认为英文(`EN`),可选`ZH`（中文）,`RU`,`UA`
-- **web_login_secret** - 网页登录密码，如果不配置则访问网页不需要登录
+- **web_login_secret** - 网页登录密码，如果不配置则访问网页不需要登录，且只能从本机访问
 - **log_level** - 默认日志等级，请参阅 `logging._nameToLevel`
 - **forward_limit** - 限制每分钟转发次数，默认为33，默认请不要修改该参数
 - **allowed_user_ids** - 允许哪些人使用机器人，默认登录账号可以使用，带@的名称请加单引号
