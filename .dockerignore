@@ -30,3 +30,14 @@ LICENSE
 dev-requirements.txt
 gen_filter_cache.py
 screenshot/
+
+# Local state and private files
+config_orig.yaml
+search_index.db*
+logs/
+.remember/
+.topia/
+.stfolder/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

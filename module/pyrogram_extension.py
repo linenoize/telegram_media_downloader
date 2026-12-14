@@ -11,13 +11,11 @@ from copy import deepcopy
 from datetime import datetime
 from functools import wraps
 from io import BytesIO, StringIO
-from mimetypes import MimeTypes
 from typing import Callable, Iterable, List, Optional, Tuple, Union
 
 import pyrogram
 from loguru import logger
 from pyrogram import enums, parser, types, utils
-from pyrogram.client import Cache
 from pyrogram.enums import MessageEntityType
 from pyrogram.file_id import (
     FILE_REFERENCE_FLAG,
@@ -27,7 +25,6 @@ from pyrogram.file_id import (
     b64_decode,
     rle_decode,
 )
-from pyrogram.mime_types import mime_types
 
 from module.app import (
     Application,
@@ -49,14 +46,14 @@ from utils.format import (
 )
 from utils.meta_data import MetaData
 
-_mimetypes = MimeTypes()
-_mimetypes.readfp(StringIO(mime_types))
-_download_cache = Cache(1024 * 1024 * 1024)
+_mimetypes = pyrogram.Client.mimetypes
+# Download status keyed by (chat id, message id)
+_download_cache: dict = {}
 
 
 def reset_download_cache():
     """Reset download cache"""
-    _download_cache.store.clear()
+    _download_cache.clear()
 
 
 def _guess_mime_type(filename: str) -> Optional[str]:
@@ -403,7 +400,6 @@ async def _upload_signal_message(
                 await node.reply_to_message.reply_video(
                     file_name,
                     caption=caption,
-                    message_thread_id=node.topic_id,
                     thumb=thumbnail_file,
                     width=message.video.width,
                     height=message.video.height,
@@ -441,7 +437,6 @@ async def _upload_signal_message(
             await node.reply_to_message.reply_photo(
                 file_name,
                 caption=caption,
-                message_thread_id=node.topic_id,
             )
         else:
             await upload_user.send_photo(
@@ -463,7 +458,6 @@ async def _upload_signal_message(
             await node.reply_to_message.reply_document(
                 file_name,
                 caption=caption,
-                message_thread_id=node.topic_id,
             )
         else:
             await upload_user.send_document(
@@ -485,7 +479,6 @@ async def _upload_signal_message(
             await node.reply_to_message.reply_voice(
                 file_name,
                 caption=caption,
-                message_thread_id=node.topic_id,
             )
         else:
             await upload_user.send_voice(
@@ -506,14 +499,11 @@ async def _upload_signal_message(
         if node.reply_to_message:
             await node.reply_to_message.reply_video_note(
                 file_name,
-                caption=caption,
-                message_thread_id=node.topic_id,
             )
         else:
             await upload_user.send_video_note(
                 upload_telegram_chat_id,
                 file_name,
-                caption=caption,
                 progress=update_upload_stat,
                 progress_args=(
                     message.id,
@@ -527,7 +517,7 @@ async def _upload_signal_message(
     elif message.text:
         if node.reply_to_message:
             await node.reply_to_message.reply(
-                message.text if text is None else text, message_thread_id=node.topic_id
+                message.text if text is None else text
             )
         else:
             await upload_user.send_message(
@@ -757,31 +747,26 @@ async def _upload_telegram_chat_message(
                 if message.text:
                     await node.reply_to_message.reply(
                         message.text,
-                        message_thread_id=node.topic_id,
                     )
                 elif message.photo:
                     await node.reply_to_message.reply_photo(
                         message.photo.file_id,
                         caption=caption,
-                        message_thread_id=node.topic_id,
                     )
                 elif message.video:
                     await node.reply_to_message.reply_video(
                         message.video.file_id,
                         caption=caption,
-                        message_thread_id=node.topic_id,
                     )
                 elif message.document:
                     await node.reply_to_message.reply_document(
                         message.document.file_id,
                         caption=caption,
-                        message_thread_id=node.topic_id,
                     )
                 elif message.audio:
                     await node.reply_to_message.reply_audio(
                         message.audio.file_id,
                         caption=caption,
-                        message_thread_id=node.topic_id,
                     )
             else:
                 if new_text:
@@ -963,13 +948,11 @@ async def proc_cache_forward(
 
     reply_to_message_id = None
     message_thread_id = node.topic_id
-    business_connection_id = None
     upload_telegram_chat_id = node.upload_telegram_chat_id
     if node.reply_to_message:
         if node.reply_to_message.chat.type != pyrogram.enums.ChatType.PRIVATE:
             reply_to_message_id = node.reply_to_message.id
         message_thread_id = node.reply_to_message.message_thread_id
-        business_connection_id = node.reply_to_message.business_connection_id
         upload_telegram_chat_id = node.reply_to_message.chat.id
     if not await send_media_group_v2(
         client,
@@ -996,7 +979,7 @@ def record_download_status(func):
         file_formats: dict,
         node: TaskNode,
     ):
-        if _download_cache[(node.chat_id, message.id)] is DownloadStatus.Downloading:
+        if _download_cache.get((node.chat_id, message.id)) is DownloadStatus.Downloading:
             return DownloadStatus.Downloading, None
 
         _download_cache[(node.chat_id, message.id)] = DownloadStatus.Downloading
@@ -1582,37 +1565,6 @@ class HookClient(pyrogram.Client):
         self.is_connected = True
 
         return bool(await self.storage.user_id())
-
-    async def start(self):
-        """
-        Starts the client by performing necessary initialization steps.
-
-        Returns:
-            The initialized client instance.
-        """
-        is_authorized = await self.connect()
-
-        try:
-            if not is_authorized:
-                await self.authorize()
-
-            if not await self.storage.is_bot() and self.takeout:
-                self.takeout_id = (
-                    await self.invoke(
-                        pyrogram.raw.functions.account.InitTakeoutSession()
-                    )
-                ).id
-                logger.warning(f"Takeout session {self.takeout_id} initiated")
-
-            await self.invoke(pyrogram.raw.functions.updates.GetState())
-        except (Exception, KeyboardInterrupt):
-            await self.disconnect()
-            raise
-        else:
-            self.me = await self.get_me()
-            await self.initialize()
-
-            return self
 
     async def handle_download(self, packet):
         """

@@ -1,6 +1,12 @@
-# crypto-js [![Build Status](https://travis-ci.org/brix/crypto-js.svg?branch=develop)](https://travis-ci.org/brix/crypto-js)
+# crypto-js
 
 JavaScript library of crypto standards.
+
+## Discontinued
+
+Active development of CryptoJS has been discontinued. This library is no longer maintained.
+
+Nowadays, NodeJS and modern browsers have a native `Crypto` module. The latest version of CryptoJS already uses the native Crypto module for random number generation, since `Math.random()` is not crypto-safe. Further development of CryptoJS would result in it only being a wrapper of native Crypto. Therefore, development and maintenance has been discontinued, it is time to go for the native `crypto` module.
 
 ## Node.js (Install)
 
@@ -212,6 +218,14 @@ console.log(decryptedData); // [{id: 1}, {id: 2}]
 
 ## Release notes
 
+### 4.2.0
+
+Change default hash algorithm and iteration's for PBKDF2 to prevent weak security by using the default configuration.
+
+Custom KDF Hasher
+
+Blowfish support
+
 ### 4.1.1
 
 Fix module order in bundled release.
@@ -248,12 +262,14 @@ In this version `Math.random()` has been replaced by the random methods of the n
 
 For this reason CryptoJS might does not run in some JavaScript environments without native crypto module. Such as IE 10 or before.
 
-If it's absolute required to run CryptoJS in such an environment, stay with `3.1.x` version. Encrypting and decrypting stays compatible. But keep in mind `3.1.x` versions still use `Math.random()` which is cryptographically not secure, as it's not random enough.
+If it's absolute required to run CryptoJS in such an environment, stay with `3.1.x` version. Encrypting and decrypting stays compatible. But keep in mind `3.1.x` versions still use `Math.random()` which is cryptographically not secure, as it's not random enough. 
 
-This version came along with `CRITICAL` `BUG`.
+This version came along with `CRITICAL` `BUG`. 
 
 DO NOT USE THIS VERSION! Please, go for a newer version!
 
 ### 3.1.x
 
 The `3.1.x` are based on the original CryptoJS, wrapped in CommonJS modules.
+
+

@@ -207,7 +207,7 @@ def register_search_handlers(
                 await status_msg.edit_text(
                     message_text,
                     parse_mode=pyrogram.enums.ParseMode.HTML,
-                    disable_web_page_preview=True,
+                    link_preview_options=pyrogram.types.LinkPreviewOptions(is_disabled=True),
                     reply_markup=reply_markup,
                 )
             except Exception as edit_err:
@@ -221,7 +221,7 @@ def register_search_handlers(
                     await status_msg.edit_text(
                         partial_text,
                         parse_mode=pyrogram.enums.ParseMode.HTML,
-                        disable_web_page_preview=True,
+                        link_preview_options=pyrogram.types.LinkPreviewOptions(is_disabled=True),
                         reply_markup=reply_markup,
                     )
                 else:
@@ -398,7 +398,7 @@ def register_search_handlers(
                     f"This is a text message — no media to download.\n\n"
                     f'<a href="{result.message_link}">Jump to message</a>',
                     parse_mode=pyrogram.enums.ParseMode.HTML,
-                    disable_web_page_preview=True,
+                    link_preview_options=pyrogram.types.LinkPreviewOptions(is_disabled=True),
                 )
                 return
 
@@ -421,7 +421,7 @@ def register_search_handlers(
                     f"Saved to: <code>{file_path}</code>\n"
                     f'<a href="{result.message_link}">Jump to original</a>',
                     parse_mode=pyrogram.enums.ParseMode.HTML,
-                    disable_web_page_preview=True,
+                    link_preview_options=pyrogram.types.LinkPreviewOptions(is_disabled=True),
                 )
             else:
                 await status.edit_text(

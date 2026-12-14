@@ -880,6 +880,7 @@ async def stop_server(client: pyrogram.Client):
 def main():
     """Main function of the downloader."""
     tasks = []
+    search_db = None
     client = HookClient(
         "media_downloader",
         api_id=app.api_id,
@@ -887,7 +888,8 @@ def main():
         proxy=app.proxy,
         workdir=app.session_file_path,
         start_timeout=app.start_timeout,
-        no_updates=True,
+        # Search indexes new messages in real time, which needs updates
+        no_updates=not app.search_enabled,
     )
     # Set app reference for admin notifications on reconnection
     client.set_app(app)
@@ -919,7 +921,6 @@ def main():
             )
 
         # Initialize fuzzy search module
-        search_db = None
         if app.search_enabled:
             from search.database import SearchDatabase
             from search.indexer import run_full_sync

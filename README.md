@@ -65,7 +65,7 @@
 
 | Category             | Support                                          |
 | -------------------- | ------------------------------------------------ |
-| Language             | `Python 3.7` and above                           |
+| Language             | `Python 3.11` and above (3.15 recommended)                           |
 | Download media types | audio, document, photo, video, video_note, voice |
 
 ### Version release plan

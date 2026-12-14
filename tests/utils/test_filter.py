@@ -94,7 +94,7 @@ class FilterTestCase(unittest.TestCase):
         )
 
         self.assertEqual(
-            filter_exec(download_filter, "media_file_name == r'test\.*mp4'"), True
+            filter_exec(download_filter, r"media_file_name == r'test\.*mp4'"), True
         )
 
         self.assertEqual(
