@@ -36,13 +36,7 @@ def read_web_config():
         with open(cfg, encoding="utf-8") as fh:
             data = YAML(typ="safe").load(fh)
     except Exception:
-        try:
-            import yaml  # type: ignore
-
-            with open(cfg, encoding="utf-8") as fh:
-                data = yaml.safe_load(fh)
-        except Exception:
-            data = None
+        data = None
     if isinstance(data, dict):
         if data.get("web_host"):
             host = str(data["web_host"])

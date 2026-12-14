@@ -1,7 +1,6 @@
 # Kurigram is imported as `pyrogram`; [fast] adds the kuricrypt crypto backend
 # (replaces PyTgCrypto) and uvloop on Linux/macOS
 kurigram[fast]==2.2.28
-PyYAML==6.0.4
 rich==15.0.0
 loguru==0.8.0
 Werkzeug==3.1.9
